@@ -159,30 +159,38 @@ def _make_on_message(bot: PolymarketBot):
             # if round(best_ask - best_bid, 2) != config.HIGH_SPREAD_THRESHOLD:
             #     return
             base_size = config.ORDER_SIZE
-            if (round(config.COIN_BASE_CURRENT_PRICE, 1) - round(config.PREV_COIN_BASE_CURRENT_PRICE, 1)) > 0 and (round(config.PREV_COIN_BASE_CURRENT_PRICE, 1) - round(config.PREV_COIN_BASE_PRICE_1S, 1)) > 4:
-                observed = "UP"
-                token_id = bot.up_token_id
-                price = config.BEST_ASK
-                if config.BEST_ASK <= config.PREV_BEST_ASK:
-                    return
-                if config.COIN_BASE_CURRENT_PRICE <= config.PREV_MOMENTUM_PRICE + 0.5:
-                    return
+            if (round(config.COIN_BASE_CURRENT_PRICE, 1) - round(config.PREV_COIN_BASE_CURRENT_PRICE, 1)) > 0 and (round(config.PREV_COIN_BASE_CURRENT_PRICE, 1) - round(config.PREV_COIN_BASE_PRICE_1S, 1)) > 3:
+            # if round(config.COIN_BASE_CURRENT_PRICE, 1) - round(config.PREV_COIN_BASE_CURRENT_PRICE, 1) > 0:
+
+                if config.BEST_BID <= config.PREV_BEST_BID or config.COIN_BASE_CURRENT_PRICE <= config.PREV_MOMENTUM_PRICE:
+                    observed = ""
+                else:
+                    observed = "UP"
+                    token_id = bot.up_token_id
+                    price = config.BEST_ASK
                 config.PREV_MOMENTUM_PRICE = config.COIN_BASE_CURRENT_PRICE
                 config.PREV_BEST_ASK = config.BEST_ASK
-            elif (round(config.PREV_COIN_BASE_CURRENT_PRICE, 1) - round(config.COIN_BASE_CURRENT_PRICE, 1)) > 0 and (round(config.PREV_COIN_BASE_PRICE_1S, 1) - round(config.PREV_COIN_BASE_CURRENT_PRICE, 1)) > 4:
-                observed = "DOWN"
-                token_id = bot.down_token_id
-                price = 1 - config.BEST_BID
-                if config.BEST_BID >= config.PREV_BEST_BID:
-                    return
-                if config.COIN_BASE_CURRENT_PRICE >= config.PREV_MOMENTUM_PRICE - 0.5:
-                    return
+                config.PREV_BEST_BID = config.BEST_BID
+            elif (round(config.PREV_COIN_BASE_CURRENT_PRICE, 1) - round(config.COIN_BASE_CURRENT_PRICE, 1)) > 0 and (round(config.PREV_COIN_BASE_PRICE_1S, 1) - round(config.PREV_COIN_BASE_CURRENT_PRICE, 1)) > 3:
+            # elif round(config.PREV_COIN_BASE_CURRENT_PRICE, 1) - round(config.COIN_BASE_CURRENT_PRICE, 1) > 0:
+                # observed = "DOWN"
+                # token_id = bot.down_token_id
+                # price = 1 - config.BEST_BID
+                if config.BEST_BID >= config.PREV_BEST_BID or config.COIN_BASE_CURRENT_PRICE >= config.PREV_MOMENTUM_PRICE:
+                    observed = ""
+                else:
+                    observed = "DOWN"
+                    token_id = bot.down_token_id
+                    price = 1 - config.BEST_BID
                 config.PREV_MOMENTUM_PRICE = config.COIN_BASE_CURRENT_PRICE
                 config.PREV_BEST_BID = config.BEST_BID
+                config.PREV_BEST_ASK = config.BEST_ASK
             else:
                 observed = ""
-                return
 
+            if observed == "":
+                return
+            price = 0.99
             print(f" {round(config.COIN_BASE_CURRENT_PRICE, 1)} | UP: {round(config.BEST_ASK, 2)} | DOWN: {round(1 - config.BEST_BID, 2)} ---------------- SIGNAL: {observed}")
             thread = threading.Thread(target=trade, args=(bot, token_id, base_size, price, observed))
             thread.start()
@@ -354,7 +362,6 @@ def _main_impl():
             # if prev_market_id is not None:
             #     bot.unsubscribe_from_user_markets([prev_market_id])
 
-            time.sleep(1)
         # subscribe to new market and user market
             if prev_token_ids is None:
                 # First market: use initial subscribe
@@ -374,26 +381,31 @@ def _main_impl():
             #     print("❌ Failed to subscribe to user market")
             prev_token_ids = token_ids
         
-        if prev_market_id:
-            thread = threading.Thread(target=redeem_positions, args=(bot,prev_market_id))
-            thread.start()  
+        # if prev_market_id:
+        #     thread = threading.Thread(target=redeem_positions, args=(bot,prev_market_id))
+        #     thread.start()  
         prev_market_id = new_market_id
         # wait for market to end
         
         c_prev_price = round(config.COIN_BASE_CURRENT_PRICE, 1)
         while bot.current_market_end_timestamp and time.time() < bot.current_market_end_timestamp + 2:
             _ensure_websocket_and_subscribe(bot, ws_url, prev_token_ids)
-            # if b_prev_price != round(config.BINANCE_CURRENT_PRICE, 1):
-            #     config.PREV_BINANCE_PRICE_1S = round(config.PREV_BINANCE_CURRENT_PRICE, 1)
-            #     config.PREV_BINANCE_CURRENT_PRICE = round(config.BINANCE_CURRENT_PRICE, 1)
-            # b_prev_price = round(config.BINANCE_CURRENT_PRICE, 1)   
-
             if c_prev_price != round(config.COIN_BASE_CURRENT_PRICE, 1):
-                config.PREV_COIN_BASE_PRICE_1S = round(config.PREV_COIN_BASE_CURRENT_PRICE, 1)
-                config.PREV_COIN_BASE_CURRENT_PRICE = round(config.COIN_BASE_CURRENT_PRICE, 1)
-            c_prev_price = round(config.COIN_BASE_CURRENT_PRICE, 1)
+                # config.PREV_COIN_BASE_PRICE_1S = round(config.PREV_COIN_BASE_CURRENT_PRICE, 1)
+                config.PREV_COIN_BASE_CURRENT_PRICE = config.COIN_BASE_CURRENT_PRICE
+                c_prev_price = round(config.COIN_BASE_CURRENT_PRICE, 1)
+
+            config.PREV_MOMENTUM_PRICE = config.COIN_BASE_CURRENT_PRICE
             config.PREV_BEST_ASK = config.BEST_ASK
             config.PREV_BEST_BID = config.BEST_BID
+
+            # if c_prev_price != round(config.COIN_BASE_CURRENT_PRICE, 1):
+            #     config.PREV_COIN_BASE_PRICE_1S = round(config.PREV_COIN_BASE_CURRENT_PRICE, 1)
+            #     config.PREV_COIN_BASE_CURRENT_PRICE = round(config.COIN_BASE_CURRENT_PRICE, 1)
+            # c_prev_price = round(config.COIN_BASE_CURRENT_PRICE, 1)
+            # # config.PREV_MOMENTUM_PRICE = round(config.COIN_BASE_CURRENT_PRICE, 1)
+            # config.PREV_BEST_ASK = config.BEST_ASK
+            # config.PREV_BEST_BID = config.BEST_BID
 
             # print(time.time()*1000)
             # bot.place_limit_order(token_ids["up_token_id"], "BUY", 0.98, config.ORDER_SIZE)
