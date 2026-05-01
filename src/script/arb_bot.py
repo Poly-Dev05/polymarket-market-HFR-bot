@@ -113,9 +113,26 @@ def redeem_positions(bot: PolymarketBot, market_id: str, token_ids: list[int]):
         if count >= 2:
             break
 
-def trade(bot: PolymarketBot, token_id: str, size: float, price: float, observed: str):
-    result = bot.place_limit_order(token_id, "BUY", price, size)
-    print("result: ", result)
+def trade(bot: PolymarketBot, token_id: str, size: float, crypto_price: float, observed: str):
+    res = bot.place_limit_order(token_id, "BUY", 0.99, size)
+    print(res)
+    # bought_price = float(res["makingAmount"]) / float(res["takingAmount"])
+    diff = max(abs(crypto_price - config.PRICE_TO_BEAT_COINBASE ) * 0.5, 1.0)
+    # diff = min(max(abs(crypto_price - config.PRICE_TO_BEAT_COINBASE ) * 0.5, 1.0), 5.0)
+    # price_opposite = 1 - bought_price * 0.5
+    end_ts = bot.current_market_end_timestamp or (time.time() + bot.market_interval)
+    while True:
+        if time.time() > end_ts:
+            break;
+        if observed == "UP" and config.COIN_BASE_CURRENT_PRICE <= crypto_price - diff:
+            res = bot.place_limit_order(bot.down_token_id, "BUY", 0.99, size)
+            print(res)
+            break;
+        if observed == "DOWN" and config.COIN_BASE_CURRENT_PRICE >= crypto_price + diff:
+            res = bot.place_limit_order(bot.up_token_id, "BUY", 0.99, size)
+            print(res)
+            break;
+        time.sleep(0.05)
 
 def _make_on_message(bot: PolymarketBot):
     """Build on_message callback that has access to bot so we can set config.BEST_ASK_UP / BEST_ASK_DOWN from token IDs."""
@@ -159,29 +176,29 @@ def _make_on_message(bot: PolymarketBot):
             # if round(best_ask - best_bid, 2) != config.HIGH_SPREAD_THRESHOLD:
             #     return
             base_size = config.ORDER_SIZE
-            if (round(config.COIN_BASE_CURRENT_PRICE, 1) - round(config.PREV_COIN_BASE_CURRENT_PRICE, 1)) > 0 and (round(config.PREV_COIN_BASE_CURRENT_PRICE, 1) - round(config.PREV_COIN_BASE_PRICE_1S, 1)) > 3:
+            if (round(config.COIN_BASE_CURRENT_PRICE, 1) - round(config.PREV_COIN_BASE_CURRENT_PRICE, 1)) > 0 and (round(config.PREV_COIN_BASE_CURRENT_PRICE, 1) - round(config.PREV_COIN_BASE_PRICE_1S, 1)) > 1:
             # if round(config.COIN_BASE_CURRENT_PRICE, 1) - round(config.PREV_COIN_BASE_CURRENT_PRICE, 1) > 0:
 
-                if config.BEST_BID <= config.PREV_BEST_BID or config.COIN_BASE_CURRENT_PRICE <= config.PREV_MOMENTUM_PRICE:
+                if config.BEST_BID < config.PREV_BEST_BID or config.COIN_BASE_CURRENT_PRICE <= config.PREV_MOMENTUM_PRICE:
                     observed = ""
                 else:
                     observed = "UP"
                     token_id = bot.up_token_id
-                    price = config.BEST_ASK
+                    # price = config.BEST_ASK
                 config.PREV_MOMENTUM_PRICE = config.COIN_BASE_CURRENT_PRICE
                 config.PREV_BEST_ASK = config.BEST_ASK
                 config.PREV_BEST_BID = config.BEST_BID
-            elif (round(config.PREV_COIN_BASE_CURRENT_PRICE, 1) - round(config.COIN_BASE_CURRENT_PRICE, 1)) > 0 and (round(config.PREV_COIN_BASE_PRICE_1S, 1) - round(config.PREV_COIN_BASE_CURRENT_PRICE, 1)) > 3:
+            elif (round(config.PREV_COIN_BASE_CURRENT_PRICE, 1) - round(config.COIN_BASE_CURRENT_PRICE, 1)) > 0 and (round(config.PREV_COIN_BASE_PRICE_1S, 1) - round(config.PREV_COIN_BASE_CURRENT_PRICE, 1)) > 1:
             # elif round(config.PREV_COIN_BASE_CURRENT_PRICE, 1) - round(config.COIN_BASE_CURRENT_PRICE, 1) > 0:
                 # observed = "DOWN"
                 # token_id = bot.down_token_id
                 # price = 1 - config.BEST_BID
-                if config.BEST_BID >= config.PREV_BEST_BID or config.COIN_BASE_CURRENT_PRICE >= config.PREV_MOMENTUM_PRICE:
+                if config.BEST_ASK > config.PREV_BEST_ASK or config.COIN_BASE_CURRENT_PRICE >= config.PREV_MOMENTUM_PRICE:
                     observed = ""
                 else:
                     observed = "DOWN"
                     token_id = bot.down_token_id
-                    price = 1 - config.BEST_BID
+                    # price = 1 - config.BEST_BID
                 config.PREV_MOMENTUM_PRICE = config.COIN_BASE_CURRENT_PRICE
                 config.PREV_BEST_BID = config.BEST_BID
                 config.PREV_BEST_ASK = config.BEST_ASK
@@ -190,9 +207,9 @@ def _make_on_message(bot: PolymarketBot):
 
             if observed == "":
                 return
-            price = 0.99
+            
             print(f" {round(config.COIN_BASE_CURRENT_PRICE, 1)} | UP: {round(config.BEST_ASK, 2)} | DOWN: {round(1 - config.BEST_BID, 2)} ---------------- SIGNAL: {observed}")
-            thread = threading.Thread(target=trade, args=(bot, token_id, base_size, price, observed))
+            thread = threading.Thread(target=trade, args=(bot, token_id, base_size, round(config.COIN_BASE_CURRENT_PRICE, 1), observed))
             thread.start()
         except Exception as e:
             print(f"Error in on_message: {e}")
@@ -349,7 +366,7 @@ def _main_impl():
                 print(f"market_start={bot.current_market_start_timestamp}")
         # set initial config
         config.PRICE_TO_BEAT = bot.chainlink_client.get_price_at_timestamp(bot.current_market_start_timestamp)
-        # config.PRICE_TO_BEAT_BINANCE = bot.binance_client.get_price_at_timestamp(bot.current_market_start_timestamp)
+        config.PRICE_TO_BEAT_COINBASE = bot.chainlink_client.get_price_at_timestamp(bot.current_market_start_timestamp)
         config.PREV_MOMENTUM_PRICE = config.COIN_BASE_CURRENT_PRICE
         # get token ids
         token_ids = bot.get_token_ids(market)
@@ -391,14 +408,14 @@ def _main_impl():
         while bot.current_market_end_timestamp and time.time() < bot.current_market_end_timestamp + 2:
             _ensure_websocket_and_subscribe(bot, ws_url, prev_token_ids)
             if c_prev_price != round(config.COIN_BASE_CURRENT_PRICE, 1):
-                # config.PREV_COIN_BASE_PRICE_1S = round(config.PREV_COIN_BASE_CURRENT_PRICE, 1)
+                config.PREV_COIN_BASE_PRICE_1S = round(config.PREV_COIN_BASE_CURRENT_PRICE, 1)
                 config.PREV_COIN_BASE_CURRENT_PRICE = config.COIN_BASE_CURRENT_PRICE
                 c_prev_price = round(config.COIN_BASE_CURRENT_PRICE, 1)
 
             config.PREV_MOMENTUM_PRICE = config.COIN_BASE_CURRENT_PRICE
             config.PREV_BEST_ASK = config.BEST_ASK
             config.PREV_BEST_BID = config.BEST_BID
-
+            config.DIFF = round(config.COIN_BASE_CURRENT_PRICE - config.PRICE_TO_BEAT_COINBASE, 1)
             # if c_prev_price != round(config.COIN_BASE_CURRENT_PRICE, 1):
             #     config.PREV_COIN_BASE_PRICE_1S = round(config.PREV_COIN_BASE_CURRENT_PRICE, 1)
             #     config.PREV_COIN_BASE_CURRENT_PRICE = round(config.COIN_BASE_CURRENT_PRICE, 1)
@@ -412,7 +429,7 @@ def _main_impl():
             time.sleep(1)
             ts = time.time()
             dt = datetime.fromtimestamp(ts, timezone.utc)
-            print(f"{dt.strftime("%d/%m/%Y, %-H:%M:%S %Z")} | {round(config.COIN_BASE_CURRENT_PRICE, 1)} | UP: {round(config.BEST_ASK, 2)} | DOWN: {round(1 - config.BEST_BID, 2)}")
+            print(f"{dt.strftime("%d/%m/%Y, %-H:%M:%S %Z")} | {round(config.COIN_BASE_CURRENT_PRICE, 1)} | {config.DIFF} | UP: {round(config.BEST_ASK, 2)} | DOWN: {round(1 - config.BEST_BID, 2)}")
 
         end_price = bot.chainlink_client.get_price_at_timestamp(bot.current_market_end_timestamp)
         print(f"END PRICE: {end_price}")

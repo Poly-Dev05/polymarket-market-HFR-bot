@@ -123,42 +123,67 @@ def trade(bot: PolymarketBot, token_id: str, size: float, price: float, observed
     if observed == "UP":
         res_opposite = bot.place_limit_order(bot.down_token_id, "BUY", price_opposite, size)
         print(f"PUSH DOWN | PRICE: {price_opposite} | SIZE: {size}")
-    else:
+    elif observed == "DOWN":
         res_opposite = bot.place_limit_order(bot.up_token_id, "BUY", price_opposite, size)
         print(f"PUSH UP | PRICE: {price_opposite} | SIZE: {size}")
 
+    if not res_opposite:
+        # The hedge leg failed to place; nothing to monitor for cancellation.
+        return
     opposite_order_id = res_opposite["orderID"]
+
+    # Hard upper bound on how long this trade thread is allowed to live.
+    # Even if none of the directional exit conditions trigger, the thread
+    # MUST die at round-end so we never accumulate zombie threads across
+    # markets. Falls back to "now + market_interval" if the bot hasn't
+    # populated the timestamp yet (defensive).
+    end_ts = bot.current_market_end_timestamp or (time.time() + bot.market_interval)
+
     while True:
+        # 1. Hard exit when the round ends (or the bot is shutting down).
+        if time.time() >= end_ts:
+            break
+
+        # 2. Directional exits.
         if observed == "UP":
+            if config.BEST_BID - bought_price >= 0.2:
+                break
             if  bought_price - config.BEST_BID >= 0.2:
                 res = bot.place_limit_order(bot.down_token_id, "BUY", 0.99, size)
                 if res:
                     print(f"CANCEL Original {opposite_order_id} DOWN | PRICE: {price_opposite} | SIZE: {size} and Bought DOWN {res["orderID"]}")
                     bot.cancel_order(opposite_order_id)
                     break
-            if config.OBSERVED == "DOWN":
-                res = bot.place_limit_order(bot.down_token_id, "BUY", 0.99, size)
-                if res:
-                    print(f"CANCEL Original {opposite_order_id} DOWN | PRICE: {price_opposite} | SIZE: {size} and Bought DOWN {res["orderID"]}")
-                    bot.cancel_order(opposite_order_id)
-                    break
-            if config.BEST_BID - bought_price >= 0.2:
+            # if config.OBSERVED != "UP":
+            #     res = bot.place_limit_order(bot.down_token_id, "BUY", 0.99, size)
+            #     if res:
+            #         print(f"CANCEL Original {opposite_order_id} DOWN | PRICE: {price_opposite} | SIZE: {size} and Bought DOWN {res["orderID"]}")
+            #         bot.cancel_order(opposite_order_id)
+            #         break
+            #     break
+        elif observed == "DOWN":
+            if 1 - config.BEST_ASK - bought_price >= 0.2:
                 break
-        else:
             if bought_price + config.BEST_ASK >= 1.2:
                 res = bot.place_limit_order(bot.up_token_id, "BUY", 0.99, size)
                 if res:
                     print(f"CANCEL Original {opposite_order_id} UP | PRICE: {price_opposite} | SIZE: {size} and Bought UP {res["orderID"]}")
                     bot.cancel_order(opposite_order_id)
                     break   
-            if config.OBSERVED == "UP":
-                res = bot.place_limit_order(bot.up_token_id, "BUY", 0.99, size)
-                if res:
-                    print(f"CANCEL Original {opposite_order_id} UP | PRICE: {price_opposite} | SIZE: {size} and Bought UP {res["orderID"]}")
-                    bot.cancel_order(opposite_order_id)
-                    break
-            if 1 - config.BEST_ASK - bought_price >= 0.2:
-                break
+            # if config.OBSERVED != "DOWN":
+            #     res = bot.place_limit_order(bot.up_token_id, "BUY", 0.99, size)
+            #     if res:
+            #         print(f"CANCEL Original {opposite_order_id} UP | PRICE: {price_opposite} | SIZE: {size} and Bought UP {res["orderID"]}")
+            #         bot.cancel_order(opposite_order_id)
+            #         break
+            #     break
+
+        # 3. Yield the GIL. With the WebSocket worker on a separate process
+        # this is no longer strictly required for connection stability, but
+        # it keeps each thread's CPU usage near zero when conditions aren't
+        # met and lets many threads coexist cheaply.
+
+
 def _make_on_message(bot: PolymarketBot):
     """Build on_message callback that has access to bot so we can set config.BEST_ASK_UP / BEST_ASK_DOWN from token IDs."""
 
@@ -178,7 +203,7 @@ def _make_on_message(bot: PolymarketBot):
             return
 
         aid = str(asset_id)
-        up_id = str(bot.up_token_id)
+        up_id = str(getattr(bot, "up_token_id", ""))
         if aid != up_id:
             return
 
@@ -201,10 +226,10 @@ def _make_on_message(bot: PolymarketBot):
             # if round(best_ask - best_bid, 2) != config.HIGH_SPREAD_THRESHOLD:
             #     return
             base_size = config.ORDER_SIZE
-            if (round(config.COIN_BASE_CURRENT_PRICE, 1) - round(config.PREV_COIN_BASE_CURRENT_PRICE, 1)) > 0 and (round(config.PREV_COIN_BASE_CURRENT_PRICE, 1) - round(config.PREV_COIN_BASE_PRICE_1S, 1)) > config.DIFF * 0.1:
+            if (round(config.COIN_BASE_CURRENT_PRICE, 1) - round(config.PREV_COIN_BASE_CURRENT_PRICE, 1)) > 0 and (round(config.PREV_COIN_BASE_CURRENT_PRICE, 1) - round(config.PREV_COIN_BASE_PRICE_1S, 1)) > 3:
             # if round(config.COIN_BASE_CURRENT_PRICE, 1) - round(config.PREV_COIN_BASE_CURRENT_PRICE, 1) > 0:
 
-                if config.BEST_BID < config.PREV_BEST_BID or config.COIN_BASE_CURRENT_PRICE <= config.PREV_MOMENTUM_PRICE:
+                if config.BEST_BID <= config.PREV_BEST_BID or config.COIN_BASE_CURRENT_PRICE <= config.PREV_MOMENTUM_PRICE:
                     observed = ""
                 else:
                     observed = "UP"
@@ -213,12 +238,12 @@ def _make_on_message(bot: PolymarketBot):
                 config.PREV_MOMENTUM_PRICE = config.COIN_BASE_CURRENT_PRICE
                 config.PREV_BEST_ASK = config.BEST_ASK
                 config.PREV_BEST_BID = config.BEST_BID
-            elif (round(config.PREV_COIN_BASE_CURRENT_PRICE, 1) - round(config.COIN_BASE_CURRENT_PRICE, 1)) > 0 and (round(config.PREV_COIN_BASE_PRICE_1S, 1) - round(config.PREV_COIN_BASE_CURRENT_PRICE, 1)) > config.DIFF * 0.1:
+            elif (round(config.PREV_COIN_BASE_CURRENT_PRICE, 1) - round(config.COIN_BASE_CURRENT_PRICE, 1)) > 0 and (round(config.PREV_COIN_BASE_PRICE_1S, 1) - round(config.PREV_COIN_BASE_CURRENT_PRICE, 1)) > 3:
             # elif round(config.PREV_COIN_BASE_CURRENT_PRICE, 1) - round(config.COIN_BASE_CURRENT_PRICE, 1) > 0:
                 # observed = "DOWN"
                 # token_id = bot.down_token_id
                 # price = 1 - config.BEST_BID
-                if config.BEST_BID > config.PREV_BEST_BID or config.COIN_BASE_CURRENT_PRICE >= config.PREV_MOMENTUM_PRICE:
+                if config.BEST_BID >= config.PREV_BEST_BID or config.COIN_BASE_CURRENT_PRICE >= config.PREV_MOMENTUM_PRICE:
                     observed = ""
                 else:
                     observed = "DOWN"
@@ -435,8 +460,14 @@ def _main_impl():
         c_prev_price = round(config.COIN_BASE_CURRENT_PRICE, 1)
         while bot.current_market_end_timestamp and time.time() < bot.current_market_end_timestamp + 2:
             _ensure_websocket_and_subscribe(bot, ws_url, prev_token_ids)
+            # Shift the rolling window only when BTC actually moves to a new
+            # 0.1-rounded price. Order matters: save the OLD prev into
+            # PREV_COIN_BASE_PRICE_1S BEFORE overwriting prev with the new
+            # current. Without this, PREV_COIN_BASE_PRICE_1S stays at its
+            # default 0.0 and the DOWN momentum gate (prev_1s - prev > 0)
+            # becomes "0 - 75000 > 0" — always false, so DOWN never fires.
             if c_prev_price != round(config.COIN_BASE_CURRENT_PRICE, 1):
-                # config.PREV_COIN_BASE_PRICE_1S = round(config.PREV_COIN_BASE_CURRENT_PRICE, 1)
+                config.PREV_COIN_BASE_PRICE_1S = config.PREV_COIN_BASE_CURRENT_PRICE
                 config.PREV_COIN_BASE_CURRENT_PRICE = config.COIN_BASE_CURRENT_PRICE
                 c_prev_price = round(config.COIN_BASE_CURRENT_PRICE, 1)
 
@@ -444,16 +475,6 @@ def _main_impl():
             config.PREV_BEST_ASK = config.BEST_ASK
             config.PREV_BEST_BID = config.BEST_BID
 
-            # if c_prev_price != round(config.COIN_BASE_CURRENT_PRICE, 1):
-            #     config.PREV_COIN_BASE_PRICE_1S = round(config.PREV_COIN_BASE_CURRENT_PRICE, 1)
-            #     config.PREV_COIN_BASE_CURRENT_PRICE = round(config.COIN_BASE_CURRENT_PRICE, 1)
-            # c_prev_price = round(config.COIN_BASE_CURRENT_PRICE, 1)
-            # # config.PREV_MOMENTUM_PRICE = round(config.COIN_BASE_CURRENT_PRICE, 1)
-            # config.PREV_BEST_ASK = config.BEST_ASK
-            # config.PREV_BEST_BID = config.BEST_BID
-
-            # print(time.time()*1000)
-            # bot.place_limit_order(token_ids["up_token_id"], "BUY", 0.98, config.ORDER_SIZE)
             time.sleep(1)
             ts = time.time()
             dt = datetime.fromtimestamp(ts, timezone.utc)
