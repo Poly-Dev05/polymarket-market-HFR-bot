@@ -2,7 +2,7 @@
 import os
 
 
-ORDER_SIZE: int = 6
+ORDER_SIZE: int = 20
 
 HIGH_SPREAD_THRESHOLD: float = 0.03
 LOW_SPREAD_THRESHOLD: float = 0.02
@@ -77,16 +77,20 @@ FEE_RATE: float = 0.072
 ARB_RUN_FLAG: bool = False
 PRICE_TO_BEAT: float = 0.0
 PRICE_TO_BEAT_BINANCE: float = 0.0
-
+PRICE_TO_BEAT_COINBASE: float = 0.0
 COIN_BASE_CURRENT_PRICE: float = 0.0
+# Wall-clock timestamp (ms) of the most recent Coinbase ``match`` event
+# processed by CoinbaseClient. Lets the bot detect a stalled feed:
+# ``time.time()*1000 - COIN_BASE_LAST_UPDATE_MS`` is the age of the price.
+COIN_BASE_LAST_UPDATE_MS: float = 0.0
 PREV_COIN_BASE_CURRENT_PRICE: float = 0.0
 PREV_COIN_BASE_PRICE_1S: float = 0.0
 
 BINANCE_CURRENT_PRICE: float = 0.0
 PREV_BINANCE_CURRENT_PRICE: float = 0.0
 PREV_BINANCE_PRICE_1S: float = 0.0
-
-PREV_OBSERVED: str = ""
+DIFF: float = 0.0
+OBSERVED: str = ""
 PREV_MOMENTUM_PRICE: float = 0.0
 
 CURRENT_PRICE: float = 0.0

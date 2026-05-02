@@ -32,12 +32,12 @@ class PolyRelayerClient:
     Client wrapper for Polymarket Builder Relayer
     
     This class provides a simplified interface to interact with the Polymarket
-    Builder Relayer for executing on-chain transactions like merging and redeeming tokens.
+    Builder Relayer for executing on-chain split, merge, and redeem on the CTF.
     """
     
     # Constants for Polymarket contracts
     CTF_EXCHANGE_ADDRESS = "0x4D97DCd97eC945f40cF65F87097ACe5EA0476045"
-    USDC_ADDRESS = "0x2791Bca1f2de4661ED88A30C99A7a9449Aa84174"
+    USDC_ADDRESS = "0xC011a7E12a19f7B1f670d46F03B03f3342E82DFB"
     
     def __init__(
         self,
@@ -162,7 +162,69 @@ class PolyRelayerClient:
             import traceback
             traceback.print_exc()
             return None
-    
+
+    def split_tokens(
+        self,
+        condition_id: str,
+        amount: int,
+        collateral_token: Optional[str] = None,
+        parent_collection_id: Optional[bytes] = None,
+        partition: Optional[List[int]] = None,
+    ) -> Optional[Any]:
+        """
+        Split collateral into outcome tokens for a condition (inverse of merge).
+
+        Same `partition` convention as merge: binary Polymarket markets typically
+        use ``[1, 2]``. ``amount`` is collateral units (e.g. USDC wei with 6 decimals).
+
+        Args:
+            condition_id: Market condition ID (hex bytes32).
+            amount: Amount of collateral to split.
+            collateral_token: Collateral address (default: USDC on Polymarket CTF).
+            parent_collection_id: Parent collection (default: zeros32).
+            partition: Index set partition (default: ``[1, 2]``).
+
+        Returns:
+            Relayer response or None if failed.
+        """
+        if not self.client:
+            print("Error: Relayer client not initialized. Cannot split tokens.")
+            return None
+
+        if not WEB3_AVAILABLE or Web3 is None:
+            print("Error: Web3 not available. Cannot split tokens.")
+            return None
+
+        try:
+            collateral_token = collateral_token or self.USDC_ADDRESS
+            parent_collection_id = b"\x00" * 32
+            partition = partition or [1, 2]
+            condition_id_bytes32 = self._condition_id_to_bytes32(condition_id)
+            data_hex = self.encode_split_collateral_data(
+                condition_id_bytes32,
+                partition,
+                collateral_token,
+                amount,
+                parent_collection_id,
+            )
+            tx = SafeTransaction(
+                to=self.CTF_EXCHANGE_ADDRESS,
+                operation=OperationType.Call,
+                data=data_hex,
+                value="0",
+            )
+            response = self.client.execute([tx], "Split position")
+            response.wait()
+            print(f"Split transaction hash: {response.transaction_hash}")
+            print("Split complete!")
+            return response
+
+        except Exception as e:
+            print(f"Error splitting tokens: {e}")
+            import traceback
+            traceback.print_exc()
+            return None
+
     def redeem_positions(
         self,
         condition_id: str,
@@ -290,6 +352,29 @@ class PolyRelayerClient:
          [to_checksum_address(collateral_token), parent_collection_id, condition_id, partition, amount])
         return "0x" +  (seleector + encoded_data).hex()
 
+    def encode_split_collateral_data(
+        self,
+        condition_id: bytes,
+        partition: List[int],
+        collateral_token: str,
+        amount: int,
+        parent_collection_id: bytes,
+    ) -> str:
+        """ABI-encode splitPosition(collateralToken, parentCollectionId, conditionId, partition, amount)."""
+        seleector = self.function_selector(
+            "splitPosition(address,bytes32,bytes32,uint256[],uint256)"
+        )
+        encoded_data = encode(
+            ["address", "bytes32", "bytes32", "uint256[]", "uint256"],
+            [
+                to_checksum_address(collateral_token),
+                parent_collection_id,
+                condition_id,
+                partition,
+                amount,
+            ],
+        )
+        return "0x" + (seleector + encoded_data).hex()
 
     def _condition_id_to_bytes32(self, condition_id: str) -> bytes:
         """Convert hex condition_id (0x... or raw hex) to 32-byte bytes."""

@@ -36,10 +36,32 @@ def test_function():
     market = bot.find_active_market()
     token_ids = bot.get_token_ids(market)
     start_time = time.time()*1000
-    res = bot.place_limit_order(token_id=token_ids["up_token_id"], side="BUY", price=0.01, size=5)
+    # res = bot.place_limit_order(token_id=token_ids["up_token_id"], side="BUY", price=0.99, size=5)
+    # print(res)
+    # orders = [
+    #     {
+    #         "token_id": bot.down_token_id,
+    #         "side": "BUY",
+    #         "price": 0.99,
+    #         "size": 5
+    #     },
+    #     {
+    #         "token_id": bot.down_token_id,
+    #         "side": "SELL",
+    #         "price": 0.99,
+    #         "size": 5
+    #     },
+    # ]
+    # res = bot.place_multiple_limit_orders(orders)
+    res = bot.place_limit_order(token_id=bot.down_token_id, side="BUY", price=0.01, size=5)
     print(res)
+    # price = max(1 - float(res["makingAmount"]) / float(res["takingAmount"]) - 0.1, 0.01)
+    # res1 = bot.place_limit_order(token_id=bot.up_token_id, side="BUY", price=price, size=5)
+    # print(res1)
+    # time.sleep(3)
     end_time = time.time()*1000
     print(f"Time taken: {end_time - start_time}ms")
-    bot.cancel_order(res["orderID"])
+    result = bot.cancel_order(res["orderID"])
+    print(result)
     
 test_function()

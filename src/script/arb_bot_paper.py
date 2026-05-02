@@ -132,13 +132,14 @@ def trade(bot: PolymarketBot, price: float, crypto_price: float, observed: str):
             #     print(f"BUY DOWN | PRICE: {1 - config.BEST_BID} | SIZE: {config.ORDER_SIZE}")
             #     break;
             if config.COIN_BASE_CURRENT_PRICE <= crypto_price - diff:
-                random_time_delay = random.uniform(100, 700)
+                random_time_delay = random.uniform(0.2, 0.8)
                 time.sleep(random_time_delay)
                 fee = config.calculate_fee(config.ORDER_SIZE, config.FEE_RATE, 1 - config.BEST_BID)
                 config.COST_DOWN_SHARE += config.ORDER_SIZE
                 config.COST_USDC += (1 - config.BEST_BID) * config.ORDER_SIZE + fee
                 print(f"BUY DOWN | PRICE: {1 - config.BEST_BID} | SIZE: {config.ORDER_SIZE}")
                 break;
+            time.sleep(0.05)
 
     else:
         
@@ -156,14 +157,14 @@ def trade(bot: PolymarketBot, price: float, crypto_price: float, observed: str):
             #     break;
             if config.COIN_BASE_CURRENT_PRICE >= crypto_price + diff:
 
-                random_time_delay = random.uniform(100, 700)
+                random_time_delay = random.uniform(0.2, 0.8)
                 time.sleep(random_time_delay)
                 config.COST_UP_SHARE += config.ORDER_SIZE
                 fee = config.calculate_fee(config.ORDER_SIZE, config.FEE_RATE, config.BEST_ASK)
                 config.COST_USDC += (config.BEST_ASK) * config.ORDER_SIZE + fee
                 print(f"BUY UP | PRICE: {config.BEST_ASK} | SIZE: {config.ORDER_SIZE}")
                 break;
-
+            time.sleep(0.05)
 
 def trade_1(price: float, observed: str):
     
