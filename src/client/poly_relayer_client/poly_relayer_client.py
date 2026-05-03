@@ -35,9 +35,24 @@ class PolyRelayerClient:
     Builder Relayer for executing on-chain split, merge, and redeem on the CTF.
     """
     
-    # Constants for Polymarket contracts
-    CTF_EXCHANGE_ADDRESS = "0x4D97DCd97eC945f40cF65F87097ACe5EA0476045"
-    USDC_ADDRESS = "0xC011a7E12a19f7B1f670d46F03B03f3342E82DFB"
+    # --- Polygon mainnet — Polymarket upgraded deployments ---
+    CONDITIONAL_TOKENS = "0x4D97DCd97eC945f40cF65F87097ACe5EA0476045"
+    CTF_EXCHANGE = "0xE111180000d2663C0091e4f400237545B87B996B"
+    NEG_RISK_CTF_EXCHANGE = "0xe2222d279d744050d28e00520010520000310F59"
+    NEG_RISK_ADAPTER = "0xd91E80cF2E7be2e162c6513ceD06f1dD0dA35296"
+
+    CTF_COLLATERAL_ADAPTER = "0xAdA100Db00Ca00073811820692005400218FcE1f"
+    NEG_RISK_CTF_COLLATERAL_ADAPTER = "0xadA2005600Dec949baf300f4C6120000bDB6eAab"
+
+    PUSD_ADDRESS = "0xC011a7E12a19f7B1f670d46F03B03f3342E82DFB"
+    # Bridged USDC — used as collateral on Conditional Tokens in inner txs after adapter unwrap
+    USDC_E_ADDRESS = "0x2791Bca1f2de4661ED88A30C99A7a9449Aa84174"
+
+    # Back-compat: historic name pointed at CTF; redeem still targets Conditional Tokens.
+    CTF_EXCHANGE_ADDRESS = CONDITIONAL_TOKENS
+
+    # Split/merge default collateral when routing through CtfCollateralAdapter (matches Polymarket UI).
+    USDC_ADDRESS = PUSD_ADDRESS
     
     def __init__(
         self,
@@ -111,7 +126,8 @@ class PolyRelayerClient:
         amount: int,
         collateral_token: Optional[str] = None,
         parent_collection_id: Optional[bytes] = None,
-        partition: Optional[List[int]] = None
+        partition: Optional[List[int]] = None,
+        neg_risk: bool = False,
     ) -> Optional[Any]:
         """
         Merge outcome tokens back into collateral
@@ -119,9 +135,10 @@ class PolyRelayerClient:
         Args:
             condition_id: The condition ID of the market (bytes32)
             amount: Amount to merge (in token units, e.g., 1 * 10^6 for 1 token with 6 decimals)
-            collateral_token: Collateral token address (default: USDC)
+            collateral_token: Collateral token address (default: pUSD — adapter path, matches Polymarket UI)
             parent_collection_id: Parent collection ID (default: bytes32(0))
             partition: Partition/index set (default: [1, 2] for binary markets)
+            neg_risk: If True, use NegRiskCtfCollateralAdapter for neg-risk markets.
             
         Returns:
             Transaction response object or None if failed
@@ -139,12 +156,17 @@ class PolyRelayerClient:
             collateral_token = collateral_token or self.USDC_ADDRESS
             parent_collection_id = b"\x00" * 32
             partition = partition or [1, 2]
+            adapter = (
+                self.NEG_RISK_CTF_COLLATERAL_ADAPTER
+                if neg_risk
+                else self.CTF_COLLATERAL_ADAPTER
+            )
             
             # Ensure condition_id has 0x prefix
             condition_id_bytes32 = self._condition_id_to_bytes32(condition_id)
             data_hex = self.encode_merge_collateral_data(condition_id_bytes32, partition, collateral_token, amount, parent_collection_id)
             tx = SafeTransaction(
-                to=self.CTF_EXCHANGE_ADDRESS,
+                to=adapter,
                 operation = OperationType.Call,
                 data=data_hex,
                 value="0"
@@ -170,19 +192,22 @@ class PolyRelayerClient:
         collateral_token: Optional[str] = None,
         parent_collection_id: Optional[bytes] = None,
         partition: Optional[List[int]] = None,
+        neg_risk: bool = False,
     ) -> Optional[Any]:
         """
         Split collateral into outcome tokens for a condition (inverse of merge).
 
         Same `partition` convention as merge: binary Polymarket markets typically
-        use ``[1, 2]``. ``amount`` is collateral units (e.g. USDC wei with 6 decimals).
+        use ``[1, 2]``. ``amount`` is collateral units (e.g. pUSD / 6 decimals when
+        using the default adapter path).
 
         Args:
             condition_id: Market condition ID (hex bytes32).
             amount: Amount of collateral to split.
-            collateral_token: Collateral address (default: USDC on Polymarket CTF).
+            collateral_token: Collateral address (default: pUSD — CtfCollateralAdapter path, matches Polymarket UI).
             parent_collection_id: Parent collection (default: zeros32).
             partition: Index set partition (default: ``[1, 2]``).
+            neg_risk: If True, use NegRiskCtfCollateralAdapter for neg-risk markets.
 
         Returns:
             Relayer response or None if failed.
@@ -197,8 +222,15 @@ class PolyRelayerClient:
 
         try:
             collateral_token = collateral_token or self.USDC_ADDRESS
-            parent_collection_id = b"\x00" * 32
+            parent_collection_id = (
+                parent_collection_id if parent_collection_id is not None else b"\x00" * 32
+            )
             partition = partition or [1, 2]
+            adapter = (
+                self.NEG_RISK_CTF_COLLATERAL_ADAPTER
+                if neg_risk
+                else self.CTF_COLLATERAL_ADAPTER
+            )
             condition_id_bytes32 = self._condition_id_to_bytes32(condition_id)
             data_hex = self.encode_split_collateral_data(
                 condition_id_bytes32,
@@ -208,12 +240,12 @@ class PolyRelayerClient:
                 parent_collection_id,
             )
             tx = SafeTransaction(
-                to=self.CTF_EXCHANGE_ADDRESS,
+                to=adapter,
                 operation=OperationType.Call,
                 data=data_hex,
                 value="0",
             )
-            response = self.client.execute([tx], "Split position")
+            response = self.client.execute([tx], "Split positions")
             response.wait()
             print(f"Split transaction hash: {response.transaction_hash}")
             print("Split complete!")
@@ -254,13 +286,16 @@ class PolyRelayerClient:
         
         try:
             index_sets = index_sets if index_sets is not None else [1, 2]
-            collateral_token = collateral_token if collateral_token is not None else self.USDC_ADDRESS
+            # Redeem is executed on Conditional Tokens; collateral is the CTF-registered token (USDC.e on Polygon).
+            collateral_token = (
+                collateral_token if collateral_token is not None else self.USDC_E_ADDRESS
+            )
             parent_collection_id = b"\x00" * 32
             condition_id_bytes32 = self._condition_id_to_bytes32(condition_id)
             data_hex = self.encode_redeem_collateral_data(condition_id_bytes32, index_sets, collateral_token, parent_collection_id) # Default values
             
             tx = SafeTransaction(
-                to=self.CTF_EXCHANGE_ADDRESS,
+                to=self.CONDITIONAL_TOKENS,
                 operation = OperationType.Call,
                 data=data_hex,
                 value="0"
