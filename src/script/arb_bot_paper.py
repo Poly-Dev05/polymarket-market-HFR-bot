@@ -116,7 +116,59 @@ def redeem_positions(bot: PolymarketBot, market_id: str, token_ids: list[int]):
 
 def trade(bot: PolymarketBot, price: float, crypto_price: float, observed: str):
      
-    diff = max(abs(crypto_price - config.PRICE_TO_BEAT_COINBASE ) * 0.5, 1.0)
+    diff = max(abs(crypto_price - config.PRICE_TO_BEAT_COINBASE ) * 0.5, 5.0)
+    end_ts = bot.current_market_end_timestamp or (time.time() + bot.market_interval)
+    if observed == "UP":
+        fee = config.calculate_fee(config.ORDER_SIZE, config.FEE_RATE, price)
+        config.COST_UP_SHARE += config.ORDER_SIZE
+        config.COST_USDC += (price * config.ORDER_SIZE) + fee
+        print(f"BUY UP | PRICE: {price} | SIZE: {config.ORDER_SIZE}")
+        # while True:
+        #     if time.time() >= end_ts:
+        #         break;
+        #     # if max(price * 0.5, 0.02) >= config.BEST_BID:
+        #     #     config.COST_DOWN_SHARE += config.ORDER_SIZE
+        #     #     config.COST_USDC += (1 - config.BEST_BID) * config.ORDER_SIZE
+        #     #     print(f"BUY DOWN | PRICE: {1 - config.BEST_BID} | SIZE: {config.ORDER_SIZE}")
+        #     #     break;
+        #     if config.COIN_BASE_CURRENT_PRICE <= crypto_price - diff:
+        #         random_time_delay = random.uniform(0.2, 0.8)
+        #         time.sleep(random_time_delay)
+        #         fee = config.calculate_fee(config.ORDER_SIZE, config.FEE_RATE, 1 - config.BEST_BID)
+        #         config.COST_DOWN_SHARE += config.ORDER_SIZE
+        #         config.COST_USDC += (1 - config.BEST_BID) * config.ORDER_SIZE + fee
+        #         print(f"BUY DOWN | PRICE: {1 - config.BEST_BID} | SIZE: {config.ORDER_SIZE}")
+        #         break;
+        #     time.sleep(0.05)
+
+    else:
+        
+        fee = config.calculate_fee(config.ORDER_SIZE, config.FEE_RATE, price)
+        config.COST_DOWN_SHARE += config.ORDER_SIZE
+        config.COST_USDC += (price * config.ORDER_SIZE) + fee
+        print(f"BUY DOWN | PRICE: {price} | SIZE: {config.ORDER_SIZE}")
+        # while True:
+        #     if time.time() >= end_ts:
+        #         break;
+        #     # if max(1 - config.BEST_ASK, 0.02) <= price * 0.5:
+        #     #     config.COST_UP_SHARE += config.ORDER_SIZE
+        #     #     config.COST_USDC += (config.BEST_ASK) * config.ORDER_SIZE
+        #     #     print(f"BUY UP | PRICE: {config.BEST_ASK} | SIZE: {config.ORDER_SIZE}")
+        #     #     break;
+        #     if config.COIN_BASE_CURRENT_PRICE >= crypto_price + diff:
+
+        #         random_time_delay = random.uniform(0.2, 0.8)
+        #         time.sleep(random_time_delay)
+        #         config.COST_UP_SHARE += config.ORDER_SIZE
+        #         fee = config.calculate_fee(config.ORDER_SIZE, config.FEE_RATE, config.BEST_ASK)
+        #         config.COST_USDC += (config.BEST_ASK) * config.ORDER_SIZE + fee
+        #         print(f"BUY UP | PRICE: {config.BEST_ASK} | SIZE: {config.ORDER_SIZE}")
+        #         break;
+        #     time.sleep(0.05)
+
+def trade_1(bot: PolymarketBot, price: float, crypto_price: float, observed: str):
+     
+    diff = max(abs(crypto_price - config.PRICE_TO_BEAT_COINBASE ) * 0.5, 5.0)
     end_ts = bot.current_market_end_timestamp or (time.time() + bot.market_interval)
     if observed == "UP":
         fee = config.calculate_fee(config.ORDER_SIZE, config.FEE_RATE, price)
@@ -131,7 +183,7 @@ def trade(bot: PolymarketBot, price: float, crypto_price: float, observed: str):
             #     config.COST_USDC += (1 - config.BEST_BID) * config.ORDER_SIZE
             #     print(f"BUY DOWN | PRICE: {1 - config.BEST_BID} | SIZE: {config.ORDER_SIZE}")
             #     break;
-            if config.COIN_BASE_CURRENT_PRICE <= crypto_price - diff:
+            if config.BEST_ASK < config.PREV_BEST_ASK and config.COIN_BASE_CURRENT_PRICE < config.PREV_MOMENTUM_PRICE:
                 random_time_delay = random.uniform(0.2, 0.8)
                 time.sleep(random_time_delay)
                 fee = config.calculate_fee(config.ORDER_SIZE, config.FEE_RATE, 1 - config.BEST_BID)
@@ -155,7 +207,7 @@ def trade(bot: PolymarketBot, price: float, crypto_price: float, observed: str):
             #     config.COST_USDC += (config.BEST_ASK) * config.ORDER_SIZE
             #     print(f"BUY UP | PRICE: {config.BEST_ASK} | SIZE: {config.ORDER_SIZE}")
             #     break;
-            if config.COIN_BASE_CURRENT_PRICE >= crypto_price + diff:
+            if config.BEST_BID > config.PREV_BEST_BID and config.COIN_BASE_CURRENT_PRICE > config.PREV_MOMENTUM_PRICE:
 
                 random_time_delay = random.uniform(0.2, 0.8)
                 time.sleep(random_time_delay)
@@ -165,89 +217,6 @@ def trade(bot: PolymarketBot, price: float, crypto_price: float, observed: str):
                 print(f"BUY UP | PRICE: {config.BEST_ASK} | SIZE: {config.ORDER_SIZE}")
                 break;
             time.sleep(0.05)
-
-def trade_1(price: float, observed: str):
-    
-    if observed == "UP":
-        fee = config.calculate_fee(config.ORDER_SIZE, config.FEE_RATE, price)
-        config.COST_UP_SHARE += config.ORDER_SIZE
-        config.COST_USDC += (price * config.ORDER_SIZE) + fee
-        print(f"BUY UP | PRICE: {price} | SIZE: {config.ORDER_SIZE}")
-        while True:
-            if  price + 0.1 <= config.BEST_BID:
-                config.COST_DOWN_SHARE += config.ORDER_SIZE
-                config.COST_USDC += (1 - config.BEST_BID) * config.ORDER_SIZE
-                break;
-            if price - config.BEST_BID >= 0.05:
-                config.COST_DOWN_SHARE += config.ORDER_SIZE
-                fee = config.calculate_fee(config.ORDER_SIZE, config.FEE_RATE, 1 - config.BEST_BID)
-                config.COST_USDC += (1 - config.BEST_BID) * config.ORDER_SIZE + fee
-                break;
-    else:
-        while True:
-            if 1 - config.BEST_ASK + 0.1 <= price:
-                config.COST_UP_SHARE += config.ORDER_SIZE
-                fee = config.calculate_fee(config.ORDER_SIZE, config.FEE_RATE, config.BEST_ASK)
-                config.COST_USDC += config.BEST_ASK * config.ORDER_SIZE + fee
-                break;
-            if 1 - config.BEST_ASK - price >= 0.05:
-                config.COST_UP_SHARE += config.ORDER_SIZE
-                fee = config.calculate_fee(config.ORDER_SIZE, config.FEE_RATE, config.BEST_ASK)
-                config.COST_USDC += config.BEST_ASK * config.ORDER_SIZE + fee
-                break;
-        fee = config.calculate_fee(config.ORDER_SIZE, config.FEE_RATE, price)
-        config.COST_DOWN_SHARE += config.ORDER_SIZE
-        config.COST_USDC += (price * config.ORDER_SIZE) + fee
-        print(f"BUY DOWN | PRICE: {price} | SIZE: {config.ORDER_SIZE}")
-
-def buy( price: float,observed: str, current_price: float):
-    prev_price = round(current_price, 1)
-    if observed == "UP":
-        fee = config.calculate_fee(config.ORDER_SIZE, config.FEE_RATE, price)
-        size = (config.ORDER_SIZE * price - fee) / price
-        config.COST_UP_SHARE += size
-        config.COST_USDC += price * config.ORDER_SIZE
-        print(f"BUY UP | PRICE: {price} | SIZE: {config.ORDER_SIZE}")
-        while True:
-            if round(config.BINANCE_CURRENT_PRICE, 1) < prev_price - 0.1:
-                fee = config.calculate_fee(config.ORDER_SIZE, config.FEE_RATE, (1 - config.BEST_BID))
-                size = (config.ORDER_SIZE * (1 - config.BEST_BID) - fee) / (1 - config.BEST_BID)
-                config.COST_DOWN_SHARE += size
-                config.COST_USDC += (1 - config.BEST_BID) * config.ORDER_SIZE
-                print(f"BUY DOWN | PRICE: {1 - config.BEST_BID} | SIZE: {size}")
-                break
-            if config.BEST_BID - price >= 0.1:
-                fee = config.calculate_fee(config.ORDER_SIZE, config.FEE_RATE, (1 - config.BEST_BID))
-                size = (config.ORDER_SIZE * (1 - config.BEST_BID) - fee) / (1 - config.BEST_BID)
-                config.COST_DOWN_SHARE += size
-                config.COST_USDC += (1 - config.BEST_BID) * config.ORDER_SIZE
-                print(f"BUY DOWN | PRICE: {1 - config.BEST_BID} | SIZE: {size}")
-                break
-            prev_price = round(config.BINANCE_CURRENT_PRICE, 1)
-
-    else:
-        fee = config.calculate_fee(config.ORDER_SIZE, config.FEE_RATE, price)
-        size = (config.ORDER_SIZE * price - fee) / price
-        config.COST_DOWN_SHARE += size
-        config.COST_USDC += price * config.ORDER_SIZE
-        print(f"BUY DOWN | PRICE: {price} | SIZE: {config.ORDER_SIZE}")
-        while True:
-            if round(config.BINANCE_CURRENT_PRICE, 1) > prev_price + 0.1:
-                fee = config.calculate_fee(config.ORDER_SIZE, config.FEE_RATE, config.BEST_ASK)
-                size = (config.ORDER_SIZE * config.BEST_ASK - fee) / config.BEST_ASK
-                config.COST_UP_SHARE += size
-                config.COST_USDC += config.BEST_ASK * config.ORDER_SIZE
-                print(f"BUY UP | PRICE: {config.BEST_ASK} | SIZE: {size}")
-                break
-            if 1 - config.BEST_ASK - price >= 0.1:
-                fee = config.calculate_fee(config.ORDER_SIZE, config.FEE_RATE, config.BEST_ASK)
-                size = (config.ORDER_SIZE * config.BEST_ASK - fee) / config.BEST_ASK
-                config.COST_UP_SHARE += size
-                config.COST_USDC += config.BEST_ASK * config.ORDER_SIZE
-                print(f"BUY UP | PRICE: {config.BEST_ASK} | SIZE: {size}")
-                break
-            prev_price = round(config.BINANCE_CURRENT_PRICE, 1)
-
 def _make_on_message(bot: PolymarketBot):
     """Build on_message callback that has access to bot so we can set config.BEST_ASK_UP / BEST_ASK_DOWN from token IDs."""
 
@@ -259,6 +228,8 @@ def _make_on_message(bot: PolymarketBot):
         if event_type != "book":
             return
 
+
+        
         asset_id = data.get("asset_id")
         bids = data.get("bids") or []
         asks = data.get("asks") or []
@@ -281,12 +252,14 @@ def _make_on_message(bot: PolymarketBot):
             
             # if  best_bid <= 0.55 and best_ask >= 0.45:
             #     return
-            if best_ask >= 0.99 or best_bid <= 0.01:
+            if best_ask > 0.99 or best_bid < 0.01:
                 return
 
             config.BEST_BID = best_bid
             config.BEST_ASK = best_ask
-           
+            
+            # if bot.current_market_end_timestamp - 120 > time.time():
+            #     return
             # binance part
             
             # if (round(config.BINANCE_CURRENT_PRICE, 1) - round(config.PREV_BINANCE_CURRENT_PRICE, 1)) > 3 and (round(config.PREV_BINANCE_CURRENT_PRICE, 1) - round(config.PREV_BINANCE_PRICE_1S, 1)) > 0:
@@ -317,7 +290,7 @@ def _make_on_message(bot: PolymarketBot):
             if (round(config.COIN_BASE_CURRENT_PRICE, 1) - round(config.PREV_COIN_BASE_CURRENT_PRICE, 1)) > 0 and (round(config.PREV_COIN_BASE_CURRENT_PRICE, 1) - round(config.PREV_COIN_BASE_PRICE_1S, 1)) > 1:
             # if round(config.COIN_BASE_CURRENT_PRICE, 1) - round(config.PREV_COIN_BASE_CURRENT_PRICE, 1) > 0:
 
-                if config.BEST_BID < config.PREV_BEST_BID or config.COIN_BASE_CURRENT_PRICE <= config.PREV_MOMENTUM_PRICE:
+                if config.BEST_ASK <= config.PREV_BEST_ASK or config.COIN_BASE_CURRENT_PRICE <= config.PREV_MOMENTUM_PRICE:
                     observed = ""
                 else:
                     observed = "UP"
@@ -331,7 +304,7 @@ def _make_on_message(bot: PolymarketBot):
                 # observed = "DOWN"
                 # token_id = bot.down_token_id
                 # price = 1 - config.BEST_BID
-                if config.BEST_ASK > config.PREV_BEST_ASK or config.COIN_BASE_CURRENT_PRICE >= config.PREV_MOMENTUM_PRICE:
+                if config.BEST_BID >= config.PREV_BEST_BID or config.COIN_BASE_CURRENT_PRICE >= config.PREV_MOMENTUM_PRICE:
                     observed = ""
                 else:
                     observed = "DOWN"
@@ -345,6 +318,7 @@ def _make_on_message(bot: PolymarketBot):
             if observed == "":
                 return
             dt = datetime.now(timezone.utc)
+            config.OBSERVED = observed
             print(f" {dt.strftime("%d/%m/%Y, %-H:%M:%S %Z")} | C: {round(config.COIN_BASE_CURRENT_PRICE, 1)} | UP: {round(config.BEST_ASK, 2)} | DOWN: {round(1 - config.BEST_BID, 2)} ---------------- SIGNAL: {observed}")
             thread = threading.Thread(target=trade, args=(bot, price, round(config.COIN_BASE_CURRENT_PRICE, 1), observed))
             thread.start()
@@ -502,12 +476,16 @@ def _main_impl():
         # set initial config
         
         # config.PRICE_TO_BEAT_BINANCE = bot.binance_client.get_price_at_timestamp(bot.current_market_start_timestamp)
-        config.PRICE_TO_BEAT_COINBASE = bot.chainlink_client.get_price_at_timestamp(bot.current_market_start_timestamp)
-     
+        beat_price = bot.chainlink_client.get_price_at_timestamp(bot.current_market_start_timestamp)   
+        print(f"BEAT PRICE: {beat_price}")    
+        if beat_price is not None:
+            config.PRICE_TO_BEAT_COINBASE = beat_price
         config.COST_USDC = 0.0
         config.COST_UP_SHARE = 0.0
         config.COST_DOWN_SHARE = 0.0
         config.TRADE_COUNT = 0
+        config.UP_SIZE = 0.0
+        config.DOWN_SIZE = 0.0
         # get token ids
         token_ids = bot.get_token_ids(market)
         # if token ids are found and market is active
@@ -541,7 +519,9 @@ def _main_impl():
         
         c_prev_price = round(config.COIN_BASE_CURRENT_PRICE, 1)
         # b_prev_price = round(config.BINANCE_CURRENT_PRICE, 1)
-        config.PREV_MOMENTUM_PRICE = config.BINANCE_CURRENT_PRICE
+        config.PREV_MOMENTUM_PRICE = config.COIN_BASE_CURRENT_PRICE
+        # thread = threading.Thread(target=hedge, args=(bot,))
+        # thread.start()
         while bot.current_market_end_timestamp and time.time() < bot.current_market_end_timestamp + 2:
             _ensure_websocket_and_subscribe(bot, ws_url, prev_token_ids)
             # if b_prev_price != round(config.BINANCE_CURRENT_PRICE, 1):
@@ -556,15 +536,13 @@ def _main_impl():
             config.PREV_MOMENTUM_PRICE = config.COIN_BASE_CURRENT_PRICE
             config.PREV_BEST_ASK = config.BEST_ASK
             config.PREV_BEST_BID = config.BEST_BID
-            config.DIFF = (round(config.COIN_BASE_CURRENT_PRICE, 1) - round(config.PRICE_TO_BEAT_COINBASE, 1))
+            config.DIFF = round(config.COIN_BASE_CURRENT_PRICE, 1) - round(config.PRICE_TO_BEAT_COINBASE, 1)
         
-
-            # print(time.time()*1000)
-            # bot.place_limit_order(token_ids["up_token_id"], "BUY", 0.98, config.ORDER_SIZE)
             time.sleep(1)
             ts = time.time()
             dt = datetime.fromtimestamp(ts, timezone.utc)
-            print(f"{dt.strftime("%d/%m/%Y, %-H:%M:%S %Z")} | C: {round(config.COIN_BASE_CURRENT_PRICE, 1)} | {config.DIFF} | UP: {round(config.BEST_ASK, 2)} | DOWN: {round(1 - config.BEST_BID, 2)} | UP_SIZE: {config.COST_UP_SHARE} | DOWN_SIZE: {config.COST_DOWN_SHARE} | COST_USDC: {config.COST_USDC}")
+            print(f"{dt.strftime("%d/%m/%Y, %-H:%M:%S %Z")} | C: {round(config.COIN_BASE_CURRENT_PRICE, 1)} | DIFF: {config.DIFF} | UP: {round(config.BEST_ASK, 2)} | DOWN: {round(1 - config.BEST_BID, 2)} | UP_SIZE: {config.COST_UP_SHARE} | DOWN_SIZE: {config.COST_DOWN_SHARE} | COST_USDC: {config.COST_USDC}")
+
             
         # get end price and calculate loss count
         config.PRICE_TO_BEAT = bot.chainlink_client.get_price_at_timestamp(bot.current_market_start_timestamp)
