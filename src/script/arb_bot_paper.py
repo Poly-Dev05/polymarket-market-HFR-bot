@@ -494,8 +494,8 @@ def _main_impl():
         # unsubscribe from old market and user market1
             if prev_token_ids is not None:
                 bot.unsubscribe_from_market([prev_token_ids["up_token_id"], prev_token_ids["down_token_id"]])
-            # if prev_market_id is not None:
-            #     bot.unsubscribe_from_user_markets([prev_market_id])
+            if prev_market_id is not None:
+                bot.unsubscribe_from_user_markets([prev_market_id])
         # subscribe to new market and user market
             if prev_token_ids is None:
                 # First market: use initial subscribe
@@ -509,10 +509,10 @@ def _main_impl():
                     print("✅ Subscribed to next market")
                 else:
                     print("❌ Failed to subscribe to next market")    
-            # if bot.subscribe_to_user_markets(bot.current_market_id):
-            #     print("✅ Subscribed to user market")
-            # else:
-            #     print("❌ Failed to subscribe to user market")
+            if bot.subscribe_to_user_markets(bot.current_market_id):
+                print("✅ Subscribed to user market")
+            else:
+                print("❌ Failed to subscribe to user market")
             prev_token_ids = token_ids
         
         # wait for market to end

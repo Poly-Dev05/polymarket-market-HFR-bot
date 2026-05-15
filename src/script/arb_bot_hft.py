@@ -141,29 +141,6 @@ def trade(
     except Exception as e:
         print(f"Error in {observed} TRADE: {e}")
         return
-    diff = max(abs(crypto_price - config.PRICE_TO_BEAT_COINBASE ) * 0.5, 5.0)
-    # diff = min(max(abs(crypto_price - config.PRICE_TO_BEAT_COINBASE ) * 0.5, 1.0), 5.0)
-    end_ts = bot.current_market_end_timestamp or (time.time() + bot.market_interval)
-    while True:
-        if time.time() > end_ts:
-            break;
-        if observed == "UP" and config.COIN_BASE_CURRENT_PRICE <= crypto_price - diff:
-            try:
-                res = bot.place_limit_order(bot.down_token_id, "BUY", 0.99, size)
-                print(f"DOWN TRADE: {res}")
-                break;
-            except Exception as e:
-                print(f"Error in DOWN TRADE: {e}")
-                continue
-        if observed == "DOWN" and config.COIN_BASE_CURRENT_PRICE >= crypto_price + diff:
-            try:
-                res = bot.place_limit_order(bot.up_token_id, "BUY", 0.99, size)
-                print(f"UP TRADE: {res}")
-                break;
-            except Exception as e:
-                print(f"Error in UP TRADE: {e}")
-                continue
-        time.sleep(0.05)
 
 def _make_on_message(bot: PolymarketBot):
     """Build on_message callback that has access to bot so we can set config.BEST_ASK_UP / BEST_ASK_DOWN from token IDs."""
@@ -202,8 +179,6 @@ def _make_on_message(bot: PolymarketBot):
             config.BEST_BID = best_bid
             config.BEST_ASK = best_ask
 
-            if bot.current_market_end_timestamp - 120 > time.time():
-                return
             # if round(best_ask - best_bid, 2) < config.LOW_SPREAD_THRESHOLD or round(best_ask - best_bid, 2) > config.HIGH_SPREAD_THRESHOLD:
             #     return
             # if round(best_ask - best_bid, 2) != config.HIGH_SPREAD_THRESHOLD:
@@ -288,6 +263,7 @@ def _make_on_message_user(bot: PolymarketBot):
     def on_message_user(data: dict):
         
         event_type = data.get("event_type")
+        print(f"User WebSocket message: {data}")
 
     return on_message_user
 
