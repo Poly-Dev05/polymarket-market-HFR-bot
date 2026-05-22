@@ -211,10 +211,11 @@ class CoinbaseClient:
         url = f"{COINBASE_REST_URL}/products/{self.symbol}/candles"
         from datetime import datetime, timezone
         start_dt = datetime.fromtimestamp(market_start_timestamp, tz=timezone.utc).isoformat()
+        end_dt = datetime.fromtimestamp(market_start_timestamp, tz=timezone.utc).isoformat()
         params = {
             "granularity": 60,
             "start": start_dt,
-            "end": start_dt,
+            "end": end_dt,
         }
         try:
             r = requests.get(url, params=params, timeout=10)
@@ -273,10 +274,12 @@ class CoinbaseClient:
                 if not isinstance(price, (int, float)):
                     continue
                 price_f = float(price)
+                side = msg.get("side")
                 # Order matters: write the timestamp last so a reader
                 # that observes a fresh COIN_BASE_LAST_UPDATE_MS is
                 # guaranteed to also observe the matching price.
                 config.COIN_BASE_CURRENT_PRICE = price_f
+                config.COIN_BASE_CURRENT_SIDE = side
                 if isinstance(ts_ms, (int, float)):
                     config.COIN_BASE_LAST_UPDATE_MS = float(ts_ms)
                 else:

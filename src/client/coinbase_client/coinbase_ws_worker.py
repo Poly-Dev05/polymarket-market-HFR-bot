@@ -91,7 +91,7 @@ def coinbase_ws_worker_main(symbol: str, event_q: Any) -> None:
             ws.send(json.dumps({
                 "type": "subscribe",
                 "product_ids": [symbol],
-                "channels": ["matches"],
+                "channels": ["ticker"],
             }))
         except Exception as e:
             _safe_put(event_q, {
@@ -117,7 +117,9 @@ def coinbase_ws_worker_main(symbol: str, event_q: Any) -> None:
             except UnicodeDecodeError:
                 return
         try:
+            
             data = json.loads(message)
+            # print("data", data)
         except json.JSONDecodeError:
             return
         if not isinstance(data, dict):
@@ -125,18 +127,28 @@ def coinbase_ws_worker_main(symbol: str, event_q: Any) -> None:
         # ``matches`` channel publishes a single trade per frame; ignore
         # everything else (subscriptions ack, heartbeats we didn't ask for,
         # last_match snapshot frame, etc.).
-        if data.get("type") != "match":
+        if data.get("type") not in ["ticker"]:
             return
         if data.get("product_id") != symbol:
             return
         try:
+            # print("data", data)
+            # size = float(data["last_size"])
+            side = data["side"]
             price = float(data["price"])
+            # best_bid = float(data["best_bid"])
+            # best_ask = float(data["best_ask"])
+            # best_bid_size = float(data["best_bid_size"])
+            # best_ask_size = float(data["best_ask_size"])
+            # print(f"size: {size}, side: {side}, price: {price}, best_bid: {best_bid}, best_ask: {best_ask}, best_bid_size: {best_bid_size}, best_ask_size: {best_ask_size}")
+
         except (KeyError, TypeError, ValueError):
             return
         state["last_match_monotonic"] = time.monotonic()
         _safe_put(event_q, {
             "event_type": "match",
             "price": price,
+            "side": side,
             "ts_ms": int(time.time() * 1000),
         })
 

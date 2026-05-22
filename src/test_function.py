@@ -31,33 +31,12 @@ def test_function():
         chain_id=int(os.getenv("CHAIN_ID", 137)),
         funder=os.getenv("FUNDER"),
     )
-
-   
-    market = bot.find_active_market()
-    token_ids = bot.get_token_ids(market)
-    start_time = time.time()*1000
-    # res = bot.place_limit_order(token_id=token_ids["up_token_id"], side="BUY", price=0.99, size=5)
-    # print(res)
-    # orders = [
-    #     {
-    #         "token_id": bot.down_token_id,
-    #         "side": "BUY",
-    #         "price": 0.99,
-    #         "size": 5
-    #     },
-    #     {
-    #         "token_id": bot.down_token_id,
-    #         "side": "SELL",
-    #         "price": 0.99,
-    #         "size": 5
-    #     },
-    # ]
-    # res = bot.place_multiple_limit_orders(orders)
-    # bot.split_tokens(condition_id=bot.current_market_id, amount=1000000)
-    # price = max(1 - float(res["makingAmount"]) / float(res["takingAmount"]) - 0.1, 0.01)
-    # res1 = bot.place_limit_order(token_id=bot.up_token_id, side="BUY", price=price, size=5)
-    # print(res1)
-    # time.sleep(3)
-
     
+    market = bot.find_active_market()
+    bot.split_tokens(bot.current_market_id, 10000000)
+    time.sleep(5)
+    bot.place_limit_order(bot.up_token_id, "BUY", 0.99, 5)
+    bot.place_limit_order(bot.up_token_id, "SELL", 0.01, 5)
+
+
 test_function()

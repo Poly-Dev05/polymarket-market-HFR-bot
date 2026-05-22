@@ -13,7 +13,6 @@ from client.binance_client.binance_client import BinanceClient
 from client.chainlink_client.chainlink_client import ChainlinkClient
 from client.coinbase_client.coinbase_client import CoinbaseClient
 import config.config as config
-import websocket  # pyright: ignore[reportMissingImports]
 import time
 import threading
 from datetime import datetime
@@ -38,6 +37,7 @@ except ImportError:
 from client.poly_client.poly_client import PolyClient
 from client.poly_relayer_client.poly_relayer_client import PolyRelayerClient
 from service.ws_worker import ws_worker_main
+from service.ws_user_worker import ws_user_worker_main
 
 
 # Use "spawn" so child processes start with a clean Python interpreter and
@@ -169,13 +169,15 @@ class PolymarketBot:
         self.connected = False
         self.running = False
 
-        # User WebSocket (order/trade updates) keeps its existing in-process
-        # thread; volume there is low and migrating gains us nothing.
-        self.ws_user = None
-        self.ws_user_thread = None
+        # User WebSocket (order/trade updates) in a dedicated child process,
+        # same architecture as the market channel (see ws_user_worker).
+        self._ws_user_proc: Optional[mp.Process] = None
+        self._user_event_q: Optional[Any] = None
+        self._user_control_q: Optional[Any] = None
+        self._user_dispatch_thread: Optional[threading.Thread] = None
+        self._user_dispatch_stop: Optional[threading.Event] = None
         self.connected_user = False
         self._user_markets: List[str] = []  # condition IDs to subscribe to
-        self._user_ping_stop: Optional[threading.Event] = None
 
         # WebSocket callbacks (market channel)
         self.on_message_callback: Optional[Callable] = None
@@ -555,8 +557,7 @@ class PolymarketBot:
         2. Launches the worker process.
         3. Starts a dispatcher thread that drains ``event_q`` and forwards
            events to the user-supplied callbacks.
-        4. Optionally bootstraps the in-process user-channel WebSocket
-           (kept on a thread; low volume).
+        4. Optionally starts the user-channel WebSocket worker process.
 
         Args:
             ws_url: WebSocket URL (defaults to CLOB_WS_URL env var).
@@ -608,7 +609,6 @@ class PolymarketBot:
         self.running = True
         self._dispatch_thread.start()
 
-        # Optional user-channel WebSocket (in-process thread; unchanged).
         self._start_user_websocket_if_configured()
 
         # Block briefly for the first "_status: connected" event.
@@ -696,64 +696,145 @@ class PolymarketBot:
                 pass
 
     def _start_user_websocket_if_configured(self) -> None:
-        """Bring up the user-channel WebSocket on a background thread.
-
-        Mirrors the previous in-process implementation; this channel is
-        low-volume (order/trade updates) so it does not need to be
-        process-isolated. The actual ``run_forever`` call is intentionally
-        not started by default — the surrounding code historically gated
-        it on creds availability and left the start commented out.
-        """
+        """Start the user-channel WebSocket worker process and dispatcher."""
+        if not WEBSOCKET_AVAILABLE:
+            return
         creds = self.poly_client.get_api_creds() if self.poly_client else None
         if not (creds and self.ws_url_user):
             if self._debug and not creds:
                 print("User WebSocket skipped: no API creds (set CLOB_API_KEY/SECRET/PASSPHRASE or derive from wallet)")
             return
 
-        # Reset prior keepalive thread (if any) before creating a new one.
-        if self._user_ping_stop is not None:
-            self._user_ping_stop.set()
-        self._user_ping_stop = threading.Event()
+        if (
+            self.connected_user
+            and self._ws_user_proc is not None
+            and self._ws_user_proc.is_alive()
+        ):
+            return
 
-        self.ws_user = websocket.WebSocketApp(
-            self.ws_url_user,
-            on_message=self._on_message_user,
-            on_error=self._on_error_user,
-            on_close=self._on_close_user,
-            on_open=self._on_open_user,
+        self._stop_user_websocket()
+
+        self._user_event_q = mp.Queue(maxsize=10_000)
+        self._user_control_q = mp.Queue(maxsize=1_000)
+        self._user_dispatch_stop = threading.Event()
+
+        self._ws_user_proc = mp.Process(
+            target=ws_user_worker_main,
+            args=(self.ws_url_user, self._user_event_q, self._user_control_q),
+            name="polymarket-ws-user-worker",
+            daemon=True,
         )
+        self._ws_user_proc.start()
 
-        def run_ws_user() -> None:
+        self._user_dispatch_thread = threading.Thread(
+            target=self._user_dispatch_loop,
+            name="polymarket-ws-user-dispatch",
+            daemon=True,
+        )
+        self._user_dispatch_thread.start()
+
+        market_ids = self._user_market_ids_for_subscription()
+        if market_ids:
+            self._send_user_subscription(markets=market_ids)
+
+    def _user_dispatch_loop(self) -> None:
+        """Drain ``_user_event_q`` and route events to user callbacks."""
+        stop = self._user_dispatch_stop
+        event_q = self._user_event_q
+        if stop is None or event_q is None:
+            return
+
+        while not stop.is_set():
             try:
-                # ping_interval must exceed ping_timeout; the user-text PING
-                # loop below provides the application-level keepalive.
-                self.ws_user.run_forever(
-                    ping_interval=30,
-                    ping_timeout=20,
-                    skip_utf8_validation=True,
-                )
+                msg = event_q.get(timeout=0.5)
+            except _queue.Empty:
+                continue
+            except (EOFError, OSError):
+                break
             except Exception as e:
-                self.connected_user = False
                 if self._debug:
-                    print(f"User WebSocket error: {e}")
+                    print(f"User dispatcher error reading event_q: {e}")
+                continue
 
-        self.ws_user_thread = threading.Thread(target=run_ws_user, daemon=True)
-        # Intentionally NOT started by default; matches prior behaviour.
-        self.ws_user_thread.start()
+            etype = msg.get("event_type") if isinstance(msg, dict) else None
 
-        def user_text_ping_loop() -> None:
-            stop = self._user_ping_stop
-            if stop is None:
-                return
-            while not stop.wait(10.0):
-                if not self.ws_user or not self.connected_user:
-                    continue
+            if etype == "_status":
+                self._handle_user_status_event(bool(msg.get("connected")))
+                continue
+            if etype == "_error":
+                if self.on_error_callback_user:
+                    try:
+                        self.on_error_callback_user(msg.get("error"))
+                    except Exception:
+                        pass
+                elif self._debug:
+                    print(f"User WebSocket worker error: {msg.get('error')}")
+                continue
+
+            if isinstance(msg, dict):
+                self._process_message_user(msg)
+
+    def _handle_user_status_event(self, connected: bool) -> None:
+        was_connected = self.connected_user
+        self.connected_user = connected
+        if connected and not was_connected:
+            self._send_user_subscription()
+            if self.on_connect_callback_user:
                 try:
-                    self.ws_user.send("PING")
+                    self.on_connect_callback_user()
                 except Exception:
-                    break
+                    pass
+        if not connected and was_connected and self.on_disconnect_callback_user:
+            try:
+                self.on_disconnect_callback_user(None, None)
+            except Exception:
+                pass
 
-        threading.Thread(target=user_text_ping_loop, daemon=True, name="user-ping").start()
+    def _stop_user_websocket(self) -> None:
+        """Stop user worker process and dispatcher. Idempotent."""
+        self.connected_user = False
+
+        if self._user_control_q is not None:
+            try:
+                self._user_control_q.put_nowait({"kind": "shutdown"})
+            except Exception:
+                pass
+
+        if self._user_dispatch_stop is not None:
+            self._user_dispatch_stop.set()
+        if self._user_dispatch_thread is not None:
+            try:
+                self._user_dispatch_thread.join(timeout=2.0)
+            except Exception:
+                pass
+            self._user_dispatch_thread = None
+
+        if self._ws_user_proc is not None:
+            try:
+                self._ws_user_proc.join(timeout=3.0)
+            except Exception:
+                pass
+            if self._ws_user_proc.is_alive():
+                try:
+                    self._ws_user_proc.terminate()
+                    self._ws_user_proc.join(timeout=2.0)
+                except Exception:
+                    pass
+            self._ws_user_proc = None
+
+        self._user_event_q = None
+        self._user_control_q = None
+        self._user_dispatch_stop = None
+
+    def _push_user_control(self, command: dict) -> bool:
+        ctrl = self._user_control_q
+        if ctrl is None:
+            return False
+        try:
+            ctrl.put_nowait(command)
+            return True
+        except Exception:
+            return False
 
     def disconnect_websocket(self) -> None:
         """Stop the worker process, dispatcher, and user-channel thread.
@@ -802,16 +883,7 @@ class PolymarketBot:
         self._control_q = None
         self._dispatch_stop = None
 
-        # 5. User-channel teardown (unchanged).
-        if self._user_ping_stop is not None:
-            self._user_ping_stop.set()
-            self._user_ping_stop = None
-        if self.ws_user:
-            try:
-                self.ws_user.close()
-            except Exception:
-                pass
-            self.ws_user = None
+        self._stop_user_websocket()
 
     def reconnect_websocket(self, ws_url: Optional[str] = None, debug: bool = False) -> bool:
         """Restart the worker process from scratch.
@@ -871,54 +943,12 @@ class PolymarketBot:
             return True
         return self._push_control({"kind": "subscribe_update", "asset_ids": list(asset_ids)})
 
-    def _on_message_user(self, ws, message):
-        """Handle incoming User WebSocket messages (order/trade updates)"""
-        if not message or len(message) == 0:
-            return
-        if isinstance(message, bytes):
-            return
-        try:
-            data = json.loads(message)
-            # print(f"User WebSocket message: {data}")
-            if isinstance(data, list):
-                for item in data:
-                    self._process_message_user(item)
-            else:
-                self._process_message_user(data)
-        except json.JSONDecodeError:
-            pass
-        except Exception as e:
-            if hasattr(self, '_debug') and self._debug:
-                print(f"Error processing user message: {e}")
-            if self.on_error_callback_user:
-                self.on_error_callback_user(e)
-
     def _process_message_user(self, data: Dict):
         """Forward user channel event to callback."""
         if not isinstance(data, dict):
             return
         if self.on_message_callback_user:
             self.on_message_callback_user(data)
-
-    def _on_open_user(self, ws):
-        """Handle User WebSocket connection opened — must subscribe immediately or CLOB drops it."""
-        self.connected_user = True
-        self._send_user_subscription()
-        if self.on_connect_callback_user:
-            self.on_connect_callback_user()
-
-    def _on_close_user(self, ws, close_status_code, close_msg):
-        """Handle User WebSocket connection closed"""
-        self.connected_user = False
-        if self.on_disconnect_callback_user:
-            self.on_disconnect_callback_user(close_status_code, close_msg)
-
-    def _on_error_user(self, ws, error):
-        """Handle User WebSocket errors"""
-        if self.on_error_callback_user:
-            self.on_error_callback_user(error)
-        elif hasattr(self, '_debug') and self._debug:
-            print(f"User WebSocket error: {error}")
 
     def _user_market_ids_for_subscription(self) -> List[str]:
         """Deduplicated condition IDs for user channel (API expects a string array, never [""])."""
@@ -935,27 +965,20 @@ class PolymarketBot:
         Initial user channel subscribe: auth + type + markets (array of condition IDs).
         Polymarket closes the socket if no valid subscription is sent soon after connect.
         """
-        if not self.ws_user or not self.connected_user:
-            return False
         creds = self.poly_client.get_api_creds() if self.poly_client else None
         if not creds:
             return False
 
         market_ids = markets if markets is not None else self._user_market_ids_for_subscription()
-        msg = {
+        return self._push_user_control({
+            "kind": "subscribe",
+            "markets": market_ids,
             "auth": {
                 "apiKey": creds.get("apiKey"),
                 "secret": creds.get("secret"),
                 "passphrase": creds.get("passphrase"),
             },
-            "markets": market_ids,
-            "type": "user",
-        }
-        try:
-            self.ws_user.send(json.dumps(msg))
-            return True
-        except Exception:
-            return False
+        })
 
     def subscribe_to_user_markets(self, market_id: Union[str, List[str]]) -> bool:
         """
@@ -971,14 +994,9 @@ class PolymarketBot:
         for m in ids:
             if m not in self._user_markets:
                 self._user_markets.append(m)
-        if not (self.connected_user and self.ws_user):
-            return False
-        msg = {"markets": ids, "operation": "subscribe"}
-        try:
-            self.ws_user.send(json.dumps(msg))
-            return True
-        except Exception:
-            return False
+        if self.connected_user:
+            return self._push_user_control({"kind": "subscribe_update", "markets": ids})
+        return self._send_user_subscription()
 
     def unsubscribe_from_user_markets(self, condition_ids: List[str]) -> bool:
         """Unsubscribe from condition IDs (dynamic unsubscribe)."""
@@ -987,17 +1005,14 @@ class PolymarketBot:
         for c in condition_ids:
             if c in self._user_markets:
                 self._user_markets.remove(c)
-        if not (self.connected_user and self.ws_user):
-            return False
-        msg = {"markets": condition_ids, "operation": "unsubscribe"}
-        try:
-            self.ws_user.send(json.dumps(msg))
+        if not self.connected_user:
             return True
-        except Exception:
-            return False
+        return self._push_user_control({"kind": "unsubscribe", "markets": list(condition_ids)})
 
     def is_user_websocket_connected(self) -> bool:
-        """Check if User WebSocket is connected"""
+        """Check if User WebSocket worker reports an open socket."""
+        if self._ws_user_proc is None or not self._ws_user_proc.is_alive():
+            return False
         return self.connected_user
 
     def set_websocket_callbacks(

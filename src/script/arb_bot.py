@@ -1,14 +1,10 @@
-from ast import If
-from inspect import CO_ASYNC_GENERATOR
-import math
-from operator import and_
 import os
+import random
 import sys
 import threading
 import time
 from datetime import datetime, timezone
-
-import requests
+from typing import Any
 
 # Allow running as python market_maker.py from src/script/ or from project root
 _script_dir = os.path.dirname(os.path.abspath(__file__))
@@ -91,6 +87,9 @@ load_dotenv()
 import config.config as config
 from service.polymarket_bot import PolymarketBot
 
+_trade_lock = threading.Lock()
+_trade_in_progress = False
+
 
 def _check_private_key(key: str | None) -> str:
     """Validate PRIVATE_KEY is set and is 64 hex chars (with optional 0x prefix)."""
@@ -115,32 +114,107 @@ def redeem_positions(bot: PolymarketBot, market_id: str, token_ids: list[int]):
         if count >= 2:
             break
 
-def merge_tokens(bot: PolymarketBot):
-    while True:
-        time.sleep(50)
-        positions = bot.get_balance()
-        if positions is None:
-            continue
-        if positions["up_balance"] > 0 and positions["down_balance"] > 0:
-            amount = min(positions["up_balance"], positions["down_balance"])
-            bot.merge_tokens(bot.current_market_id, int(amount * 10**6))
-            print(f"MERGED TOKENS: {amount}")
-        
+def sell_positions(bot: PolymarketBot):
+    res = bot.place_multiple_limit_orders([
+        {
+            "token_id": bot.up_token_id,
+            "side": "SELL",
+            "price": config.BEST_ASK,
+            "size": config.COST_UP_SHARE,
+        },
+        {
+            "token_id": bot.down_token_id,
+            "side": "SELL",
+            "price": 1 - config.BEST_BID,
+            "size": config.COST_DOWN_SHARE,
+        },
+    ])
+    print(f"SELL POSITIONS: {res}")
+    config.UP_TRADING_ENABLED = False
+    config.DOWN_TRADING_ENABLED = False
+    config.TRADING_HALTED = True
+    config.ROI = 0.0
+    config.COST_UP_SHARE = 0.0
+    config.COST_DOWN_SHARE = 0.0
+    config.COST_USDC = 0.0
 
-def trade(
-    bot: PolymarketBot,
-    token_id: str,
-    size: float,
-    price: float,
-    crypto_price: float,
-    observed: str,
-):
+def ROI_calculation(bot: PolymarketBot):
+    pre_roi = 0.0
+    while True:
+        if config.TRADING_HALTED:
+            time.sleep(0.05)
+            continue
+        if config.COST_USDC == 0:
+            time.sleep(0.05)
+            continue
+        config.ROI = (config.BEST_BID * config.COST_UP_SHARE + (1 - config.BEST_ASK) * config.COST_DOWN_SHARE - config.COST_USDC) / config.COST_USDC
+
+        if round(config.ROI, 2) > config.ROI_THRESHOLD_LOW:
+            if pre_roi > round(config.ROI, 2):
+                sell_positions(bot)
+                break
+
+        pre_roi = round(config.ROI, 2)
+
+        time.sleep(0.1)
+
+def split_tokens(bot: PolymarketBot):
+    bot.split_tokens(bot.current_market_id, int(100 * 10**6))
+
+
+
+
+def trade(bot: PolymarketBot, crypto_price: float, observed: str) -> None:
+    """Leg 1 on signal, leg 2 when Coinbase moves by ``diff`` (buy both shares)."""
+
     try:
-        res = bot.place_limit_order(token_id, "BUY", price, size)
-        print(f"{observed} TRADE: {res}")
+        beat = config.PRICE_TO_BEAT_COINBASE
+        diff = max(abs(crypto_price - beat) * 0.5, 5.0)
+        end_ts = bot.current_market_end_timestamp or (time.time() + bot.market_interval)
+        size = float(config.ORDER_SIZE)
+
+        if observed == "UP":
+            res = bot.place_limit_order(
+                token_id=bot.up_token_id,
+                side="BUY",
+                price=0.99,
+                size=size,
+            )
+            while time.time() < end_ts:
+                if config.TRADING_HALTED:
+                    break
+                if config.COIN_BASE_CURRENT_PRICE <= crypto_price - diff:
+                    bot.place_limit_order(
+                        token_id=bot.down_token_id,
+                        side="BUY",
+                        price=0.99,
+                        size=size,
+                    )
+                    config.UP_TRADING_ENABLED = True
+                    break
+                time.sleep(0.05)
+        else:
+            bot.place_limit_order(
+                token_id=bot.down_token_id,
+                side="BUY",
+                price=0.99,
+                size=size,
+            )
+            while time.time() < end_ts:
+                if config.TRADING_HALTED:
+                    break
+                if config.COIN_BASE_CURRENT_PRICE >= crypto_price + diff:
+                    bot.place_limit_order(
+                        token_id=bot.up_token_id,
+                        side="BUY",
+                        price=0.99,
+                        size=size,
+                    )
+                    config.DOWN_TRADING_ENABLED = True
+                    break
+                time.sleep(0.05)
     except Exception as e:
-        print(f"Error in {observed} TRADE: {e}")
-        return
+        print(f"Error in {observed} trade: {e}")
 
 def _make_on_message(bot: PolymarketBot):
     """Build on_message callback that has access to bot so we can set config.BEST_ASK_UP / BEST_ASK_DOWN from token IDs."""
@@ -179,55 +253,42 @@ def _make_on_message(bot: PolymarketBot):
             config.BEST_BID = best_bid
             config.BEST_ASK = best_ask
 
+            if config.TRADING_HALTED:
+                return
             # if round(best_ask - best_bid, 2) < config.LOW_SPREAD_THRESHOLD or round(best_ask - best_bid, 2) > config.HIGH_SPREAD_THRESHOLD:
             #     return
             # if round(best_ask - best_bid, 2) != config.HIGH_SPREAD_THRESHOLD:
             #     return
-            base_size = config.ORDER_SIZE
-            if (round(config.COIN_BASE_CURRENT_PRICE, 1) - round(config.PREV_COIN_BASE_CURRENT_PRICE, 1)) > 0 and (round(config.PREV_COIN_BASE_CURRENT_PRICE, 1) - round(config.PREV_COIN_BASE_PRICE_1S, 1)) > 1:
+            if (round(config.COIN_BASE_CURRENT_PRICE, 1) - round(config.PREV_COIN_BASE_CURRENT_PRICE, 1)) > 0 and (round(config.PREV_COIN_BASE_CURRENT_PRICE, 1) - round(config.PREV_COIN_BASE_PRICE_1S, 1)) > 1 and config.UP_TRADING_ENABLED:
 
-                if config.BEST_ASK < config.PREV_BEST_ASK or config.COIN_BASE_CURRENT_PRICE <= config.PREV_MOMENTUM_PRICE:
+                if config.BEST_BID > config.PREV_BEST_BID or config.COIN_BASE_CURRENT_PRICE <= config.PREV_MOMENTUM_PRICE:
                     observed = ""
                 else:
                     observed = "UP"
-                    token_id = bot.up_token_id
-                    price = config.BEST_ASK  - 0.01
+                    config.UP_TRADING_ENABLED = False
                 config.PREV_MOMENTUM_PRICE = config.COIN_BASE_CURRENT_PRICE
-                config.PREV_BEST_ASK = config.BEST_ASK + 0.01
-                config.PREV_BEST_BID = config.BEST_BID
-            elif (round(config.PREV_COIN_BASE_CURRENT_PRICE, 1) - round(config.COIN_BASE_CURRENT_PRICE, 1)) > 0 and (round(config.PREV_COIN_BASE_PRICE_1S, 1) - round(config.PREV_COIN_BASE_CURRENT_PRICE, 1)) > 1:
+                config.PREV_BEST_ASK = config.BEST_ASK
+                config.PREV_BEST_BID = config.BEST_BID + 0.01
+            elif (round(config.PREV_COIN_BASE_CURRENT_PRICE, 1) - round(config.COIN_BASE_CURRENT_PRICE, 1)) > 0 and (round(config.PREV_COIN_BASE_PRICE_1S, 1) - round(config.PREV_COIN_BASE_CURRENT_PRICE, 1)) > 1 and config.DOWN_TRADING_ENABLED:
 
-                if config.BEST_BID > config.PREV_BEST_BID or config.COIN_BASE_CURRENT_PRICE >= config.PREV_MOMENTUM_PRICE:
+                if config.BEST_ASK < config.PREV_BEST_ASK or config.COIN_BASE_CURRENT_PRICE >= config.PREV_MOMENTUM_PRICE:
                     observed = ""
                 else:
                     observed = "DOWN"
-                    token_id = bot.down_token_id
-                    price = 1 - config.BEST_BID - 0.01
+                    config.DOWN_TRADING_ENABLED = False
                 config.PREV_MOMENTUM_PRICE = config.COIN_BASE_CURRENT_PRICE
-                config.PREV_BEST_BID = config.BEST_BID - 0.01
-                config.PREV_BEST_ASK = config.BEST_ASK
+                config.PREV_BEST_BID = config.BEST_BID
+                config.PREV_BEST_ASK = config.BEST_ASK - 0.01
             else:
                 observed = ""
 
             if observed == "":
                 return
-            if not TRADING_ENABLED:
-                return
 
-            print(
-                f"{round(config.COIN_BASE_CURRENT_PRICE, 1)} | UP: {round(config.BEST_ASK, 2)} | "
-                f"DOWN: {round(1 - config.BEST_BID, 2)} ---------------- SIGNAL: {observed}"
-            )
             thread = threading.Thread(
                 target=trade,
-                args=(
-                    bot,
-                    token_id,
-                    base_size,
-                    0.99,
-                    round(config.COIN_BASE_CURRENT_PRICE, 1),
-                    observed,
-                ),
+                args=(bot, round(config.COIN_BASE_CURRENT_PRICE, 1), observed),
+                daemon=True,
             )
             thread.start()
         except Exception as e:
@@ -263,8 +324,26 @@ def _make_on_message_user(bot: PolymarketBot):
     def on_message_user(data: dict):
         
         event_type = data.get("event_type")
-        print(f"User WebSocket message: {data}")
+        status = data.get("status")
+        maker_address = data.get("maker_address")
+        if (
+            str(event_type).upper() != "TRADE" 
+            or str(status).upper() != "MATCHED"
+            or str(maker_address).upper() != (os.getenv("FUNDER") or "").upper()
+        ):
+            return
 
+        price = float(data.get("price"))
+        size = float(data.get("size"))
+        token_id = data.get("asset_id")
+        if token_id == bot.up_token_id:
+            config.COST_UP_SHARE += size
+            config.COST_USDC += price * size + config.calculate_fee(size, config.FEE_RATE, price)
+            print(f"UP TRADE: {price} | SIZE: {size} | COST_USDC: {config.COST_USDC}")
+        else:
+            config.COST_DOWN_SHARE += size
+            config.COST_USDC += price * size + config.calculate_fee(size, config.FEE_RATE, price)
+            print(f"DOWN TRADE: {price} | SIZE: {size} | COST_USDC: {config.COST_USDC}")
     return on_message_user
 
 
@@ -312,6 +391,7 @@ def _main_impl():
         funder=os.getenv("FUNDER"),
         relayer_url=os.getenv("RELAYER_URL"),
     )
+
     bot.set_websocket_callbacks(
         on_message=_make_on_message(bot),
         on_connect=on_connect,
@@ -329,33 +409,23 @@ def _main_impl():
     if not bot.connect_websocket(ws_url=ws_url, debug=False):
         print("❌ Initial WebSocket connect failed")
 
+    _run_market_loop(bot, ws_url)
+
+
+def _run_market_loop(bot: PolymarketBot, ws_url: str | None) -> None:
+
     prev_token_ids = None
     prev_market_id = None
-    skip_trade_first_market = True
-    first_market_id = None
-    TRADING_ENABLED = False
-
-    thread = threading.Thread(target=merge_tokens, args=(bot,))
+    thread = threading.Thread(target=ROI_calculation, args=())
     thread.start()
-
     while True:
         # ensure websocket is connected and subscribed to market and user market
         _ensure_websocket_and_subscribe(bot, ws_url, prev_token_ids)
         # find active market
         market = bot.find_active_market()
-        current_market_id = bot.current_market_id
-        if skip_trade_first_market:
-            if first_market_id is None and current_market_id:
-                first_market_id = current_market_id
-                prev_market_id = current_market_id
-                print(f"Startup mode: observing first market only ({first_market_id}); trading disabled.")
-            elif first_market_id is not None and current_market_id and current_market_id != first_market_id:
-                skip_trade_first_market = False
-                TRADING_ENABLED = True
-                prev_market_id = current_market_id
-                print(f"Startup mode complete: entered next market ({current_market_id}); trading enabled.")
-        elif current_market_id:
-            prev_market_id = current_market_id
+
+        thread = threading.Thread(target=split_tokens, args=(bot,), daemon=True)
+        thread.start()
         # rotate stdout to per-market log file: logs/<slug>.log
         slug = None
         if isinstance(market, dict):
@@ -388,6 +458,8 @@ def _main_impl():
             # unsubscribe from old market and user market1
             if prev_token_ids is not None:
                 bot.unsubscribe_from_market([prev_token_ids["up_token_id"], prev_token_ids["down_token_id"]])
+            if prev_market_id is not None:
+                bot.unsubscribe_from_user_markets([prev_market_id])
 
             # subscribe to new market and user market
             if prev_token_ids is None:
@@ -402,13 +474,40 @@ def _main_impl():
                     print("✅ Subscribed to next market")
                 else:
                     print("❌ Failed to subscribe to next market")
+            if bot.subscribe_to_user_markets(bot.current_market_id):
+                print("✅ Subscribed to user market")
+            else:
+                print("❌ Failed to subscribe to user market")
             prev_token_ids = token_ids
-        # config.PRICE_TO_BEAT_COINBASE = bot.chainlink_client.get_price_at_timestamp(bot.current_market_start_timestamp)
+            prev_market_id = bot.current_market_id
+
+        if bot.current_market_start_timestamp is not None:
+            last_err = None
+            for attempt in range(3):
+                try:
+                    beat = bot.chainlink_client.get_price_at_timestamp(
+                        bot.current_market_start_timestamp
+                    )
+                    if beat is not None:
+                        config.PRICE_TO_BEAT_COINBASE = float(beat)
+                        last_err = None
+                        break
+                    last_err = "get_price_at_timestamp returned None"
+                except Exception as e:
+                    last_err = e
+                if attempt < 2:
+                    time.sleep(0.5)
+            if last_err is not None:
+                print(f"⚠️ Could not fetch PRICE_TO_BEAT_COINBASE after 3 attempts: {last_err}")
+
+        config.COST_USDC = 0.0
+        config.COST_UP_SHARE = 0.0
+        config.COST_DOWN_SHARE = 0.0
 
         config.PREV_MOMENTUM_PRICE = config.COIN_BASE_CURRENT_PRICE
         c_prev_price = round(config.COIN_BASE_CURRENT_PRICE, 1)
 
-        while bot.current_market_end_timestamp and time.time() < bot.current_market_end_timestamp + 1:
+        while bot.current_market_end_timestamp and time.time() < bot.current_market_end_timestamp + 2:
             _ensure_websocket_and_subscribe(bot, ws_url, prev_token_ids)
             if c_prev_price != round(config.COIN_BASE_CURRENT_PRICE, 1):
                 config.PREV_COIN_BASE_PRICE_1S = round(config.PREV_COIN_BASE_CURRENT_PRICE, 1)
@@ -422,7 +521,7 @@ def _main_impl():
 
             ts = time.time()
             dt = datetime.fromtimestamp(ts, timezone.utc)
-            print(f"{dt.strftime("%d/%m/%Y, %-H:%M:%S %Z")} | {round(config.COIN_BASE_CURRENT_PRICE, 1)} | {config.DIFF} | UP: {round(config.BEST_ASK, 2)} | DOWN: {round(1 - config.BEST_BID, 2)}")
+            print(f"{dt.strftime("%d/%m/%Y, %-H:%M:%S %Z")} | {round(config.COIN_BASE_CURRENT_PRICE, 1)} | | {config.DIFF} | UP: {round(config.BEST_ASK, 2)} | DOWN: {round(1 - config.BEST_BID, 2)}")
             time.sleep(1)
 
 

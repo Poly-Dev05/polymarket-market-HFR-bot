@@ -1,19 +1,10 @@
-# Order sizing and book spread gates (market_maker_arb*)
+# Shared runtime state for arb bots and market-data clients.
 import os
+import time
+from collections import deque
 
 
-ORDER_SIZE: int = 20
-
-HIGH_SPREAD_THRESHOLD: float = 0.03
-LOW_SPREAD_THRESHOLD: float = 0.02
-MIN_PLACE_INTERVAL_SEC: float = 0.1
-
-# --- Momentum detection thresholds (see src/script/arb_bot.py) ---
-# Primary branch is the original two-step gate: d_1s > $3 AND d_2s > $5.
-# The two knobs below add OR-branches to catch moves the primary gate misses.
-
-# A) Single-tick surge: one explosive 1-sec BTC move (dollars).
-# Captures news-print / liquidation spikes where the prior second was flat.
+ORDER_SIZE: int = 30
 
 # Polygon mainnet — Polymarket Conditional Tokens (ERC1155); split/merge/redeem + balanceOf for position IDs.
 # https://docs.polymarket.com/developers/CTF/deployment-resources
@@ -66,19 +57,22 @@ def fetch_ctf_outcome_balances_shares(
     except Exception:
         return 0, 0
 
+
 def calculate_fee(c: float, fee_rate: float, p: float) -> float:
     """fee = c * fee_rate * p * (1 - p)."""
     return c * fee_rate * p * (1.0 - p)
 
-def truncate_2(x: float) -> float:
-    return int(x * 100) / 100
+
+def round_usdc(value: float) -> float:
+    """Round paper USDC ledger amounts to 2 decimals."""
+    return round(value, 2)
+
 
 FEE_RATE: float = 0.072
-ARB_RUN_FLAG: bool = False
 PRICE_TO_BEAT: float = 0.0
-PRICE_TO_BEAT_BINANCE: float = 0.0
 PRICE_TO_BEAT_COINBASE: float = 0.0
 COIN_BASE_CURRENT_PRICE: float = 0.0
+COIN_BASE_CURRENT_SIDE: str = ""
 # Wall-clock timestamp (ms) of the most recent Coinbase ``match`` event
 # processed by CoinbaseClient. Lets the bot detect a stalled feed:
 # ``time.time()*1000 - COIN_BASE_LAST_UPDATE_MS`` is the age of the price.
@@ -86,11 +80,17 @@ COIN_BASE_LAST_UPDATE_MS: float = 0.0
 PREV_COIN_BASE_CURRENT_PRICE: float = 0.0
 PREV_COIN_BASE_PRICE_1S: float = 0.0
 
+# Rolling Coinbase samples (~10 × 1s when updated in the market loop).
+COIN_PRICE_HISTORY: deque = deque(maxlen=10)
+COIN_PRICE_AVG: float = 0.0
+# BULLISH / BEARISH / NEUTRAL from current price vs COIN_PRICE_AVG.
+# LONG_REGIME: str = "NEUTRAL"
+# Min samples before regime filter applies; |current - avg| must exceed this ($).
+# COIN_PRICE_REGIME_MIN_SAMPLES: int = 3
+# COIN_PRICE_REGIME_THRESHOLD: float = float(os.getenv("COIN_PRICE_REGIME_THRESHOLD", "8"))
+
 BINANCE_CURRENT_PRICE: float = 0.0
-PREV_BINANCE_CURRENT_PRICE: float = 0.0
-PREV_BINANCE_PRICE_1S: float = 0.0
 DIFF: float = 0.0
-OBSERVED: str = ""
 PREV_MOMENTUM_PRICE: float = 0.0
 
 CURRENT_PRICE: float = 0.0
@@ -100,13 +100,38 @@ BEST_ASK: float = 0.0
 BEST_BID: float = 0.0
 PREV_BEST_ASK: float = 0.0
 PREV_BEST_BID: float = 0.0
-LAST_PLACE_TS: float = 0.0
+UP_TRADING_ENABLED: bool = True
+DOWN_TRADING_ENABLED: bool = True
+# Set True after sell_positions() (profit take); blocks new trade threads until next market.
+TRADING_HALTED: bool = False
 
-COST_USDC: float = 0.0
+COST_USDC: float = round_usdc(0.0)
 COST_UP_SHARE: float = 0.0
 COST_DOWN_SHARE: float = 0.0
-INITIAL_USDC: float = 1000.0
+INITIAL_USDC: float = round_usdc(1000.0)
 
-TRADE_COUNT: int = 0
+# ROI calculation
+UP_ROI: float = 0.0
+DOWN_ROI: float = 0.0
+ROI: float = 0.0
+ROI_THRESHOLD_LOW: float = 0.10
+ROI_THRESHOLD_MEDIUM: float = 0.15
+ROI_THRESHOLD_HIGH: float = 0.20
+WIN_COUNT: int = 0
 LOSS_COUNT: int = 0
-RPC_COUNT: int = 0
+BIG_WIN_COUNT: int = 0
+
+def reset_coin_price_history() -> None:
+    """Clear rolling history at the start of each market."""
+    COIN_PRICE_HISTORY.clear()
+    COIN_PRICE_AVG = 0.0
+
+
+def record_coin_price_sample(price: float) -> None:
+    """Append one (timestamp, price) sample and refresh avg + long regime."""
+    if price <= 0:
+        return
+    COIN_PRICE_HISTORY.append((time.time(), price))
+    return sum([p for _, p in COIN_PRICE_HISTORY]) / len(COIN_PRICE_HISTORY)
+
+
