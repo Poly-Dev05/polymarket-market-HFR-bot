@@ -33,10 +33,10 @@ def test_function():
     )
     
     market = bot.find_active_market()
-    bot.split_tokens(bot.current_market_id, 10000000)
-    time.sleep(5)
-    bot.place_limit_order(bot.up_token_id, "BUY", 0.99, 5)
-    bot.place_limit_order(bot.up_token_id, "SELL", 0.01, 5)
+    token_ids = bot.get_token_ids(market)
+    # bot.place_limit_order(bot.up_token_id, "BUY", 0.99, 5)
+    # bot.place_limit_order(bot.up_token_id, "SELL", 0.01, 5)
+    bot.place_multiple_limit_orders([{"token_id": bot.up_token_id, "side": "BUY", "price": 0.40, "size": 5}, {"token_id": bot.up_token_id, "side": "BUY", "price": 0.40, "size": 5}])
 
 
 test_function()
