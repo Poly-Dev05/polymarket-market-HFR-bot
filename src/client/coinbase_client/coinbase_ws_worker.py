@@ -15,7 +15,8 @@ Public entry point: :func:`coinbase_ws_worker_main`.
 
 Wire protocol on ``event_q`` (child -> parent)
 ----------------------------------------------
-- ``{"event_type": "match",   "price": float, "ts_ms": int}`` per trade.
+- ``{"event_type": "match",   "price": float, "side": str, "size": float,
+     "trade_id": int|None, "ts_ms": int}`` per trade.
 - ``{"event_type": "_status", "connected": bool}`` on (dis)connect.
 - ``{"event_type": "_error",  "error": str}`` on protocol/library errors.
 """
@@ -133,9 +134,13 @@ def coinbase_ws_worker_main(symbol: str, event_q: Any) -> None:
             return
         try:
             # print("data", data)
-            # size = float(data["last_size"])
             side = data["side"]
             price = float(data["price"])
+            try:
+                size = float(data.get("last_size") or 0.0)
+            except (TypeError, ValueError):
+                size = 0.0
+            tid = data.get("trade_id")
             # best_bid = float(data["best_bid"])
             # best_ask = float(data["best_ask"])
             # best_bid_size = float(data["best_bid_size"])
@@ -149,6 +154,8 @@ def coinbase_ws_worker_main(symbol: str, event_q: Any) -> None:
             "event_type": "match",
             "price": price,
             "side": side,
+            "size": size,
+            "trade_id": tid,
             "ts_ms": int(time.time() * 1000),
         })
 

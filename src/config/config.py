@@ -94,6 +94,13 @@ DIFF: float = 0.0
 PREV_MOMENTUM_PRICE: float = 0.0
 
 CURRENT_PRICE: float = 0.0
+# Chainlink benchmark observation time (ms) from Polymarket RTDS.
+CURRENT_PRICE_TS_MS: float = 0.0
+CURRENT_TWAP_PRICE: float = 0.0
+# Chainlink observation time (ms) from the latest Polymarket TWAP event payload.
+CURRENT_TWAP_TS_MS: float = 0.0
+# Settlement TWAP captured closest to market end (set by arb bots).
+END_TWAP_PRICE: float = 0.0
 
 # Book on the UP token (strategy also uses complementary: 1 - ask for mirrored side)
 BEST_ASK: float = 0.0

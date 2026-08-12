@@ -517,7 +517,7 @@ def _run_market_loop(bot: PolymarketBot, ws_url: str | None) -> None:
             last_err = None
             for attempt in range(3):
                 try:
-                    beat = bot.chainlink_client.get_price_at_timestamp(
+                    beat = bot.chainlink_twap_client.get_price_at_timestamp(
                         bot.current_market_start_timestamp
                     )
                     if beat is not None:

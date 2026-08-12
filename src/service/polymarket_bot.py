@@ -12,6 +12,7 @@ from client.binance_client.binance_client import BinanceClient
 # from client.coinbase_client.coinbase_client import CoinbaseClient
 from client.chainlink_client.chainlink_client import ChainlinkClient
 from client.coinbase_client.coinbase_client import CoinbaseClient
+from client.polymarket_twap_client.polymarket_twap_client import PolymarketTwapClient
 import config.config as config
 import time
 import threading
@@ -149,9 +150,25 @@ class PolymarketBot:
         # WebSocket configuration
         # self.binance_client = BinanceClient()
         # self.binance_client.start()
-        self.coinbase_client = CoinbaseClient()
+        # Keep a rolling trade buffer so the prediction model can read recent
+        # Coinbase trades from this single WS feed (no second socket needed).
+        # Span = 5 market intervals, enough for 3 prior markets + live + slack.
+        _mi = int(os.getenv("MARKET_INTERVAL_SECONDS", "300") or "300")
+        self.coinbase_client = CoinbaseClient(buffer_seconds=5 * _mi)
         self.coinbase_client.start()
-        self.chainlink_client = ChainlinkClient(feed_id=(os.getenv("CHAINLINK_BTC_FEED_ID") or "").strip())
+        self.chainlink_client = ChainlinkClient(
+            feed_id=(os.getenv("CHAINLINK_BTC_FEED_ID") or "").strip(),
+            price_config_key="CURRENT_PRICE",
+            start_stream_thread=False,  # Polymarket RTDS feeds benchmark
+        )
+        self.chainlink_twap_client = ChainlinkClient(
+            feed_id=(os.getenv("CHAINLINK_TWAP_30S_FEED_ID") or "").strip(),
+            price_config_key="CURRENT_TWAP_PRICE",
+            start_stream_thread=False,  # Polymarket RTDS feeds CURRENT_TWAP_PRICE
+        )
+        _twap_window = int(os.getenv("CHAINLINK_TWAP_WINDOW_SECONDS", "30") or "30")
+        self.polymarket_twap_client = PolymarketTwapClient(window_seconds=_twap_window)
+        self.polymarket_twap_client.start()
 
         # ------------------------------------------------------------------
         # Market WebSocket runs in a dedicated child process. The dispatcher

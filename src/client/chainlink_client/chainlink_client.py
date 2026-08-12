@@ -38,12 +38,53 @@ logger = logging.getLogger(__name__)
 STREAM_RESTART_DELAY = 5
 
 
+def _decode_v2_report_data(report_blob: bytes) -> dict:
+    """Decode v2 report blob (TWAP feeds). py_chainlink_streams only supports v3."""
+    from eth_abi import decode  # pyright: ignore[reportMissingImports]
+
+    types = [
+        "bytes32",  # feedId
+        "uint32",   # validFromTimestamp
+        "uint32",   # observationsTimestamp
+        "uint192",  # nativeFee
+        "uint192",  # linkFee
+        "uint32",   # expiresAt
+        "int192",   # benchmarkPrice (TWAP)
+    ]
+    decoded = decode(types, report_blob)
+    return {
+        "observationsTimestamp": decoded[2],
+        "benchmarkPrice": decoded[6],
+    }
+
+
+def _extract_report_price(report: "ReportResponse") -> tuple[float, Optional[int]]:
+    """Decode benchmark (v3) or TWAP (v2) price from a Chainlink report."""
+    schema = ReportResponse.get_schema_version(report.feed_id)
+    if schema == 3:
+        prices = report.get_decoded_prices()
+        obs_ts = prices.get("observationsTimestamp")
+        return float(prices.get("benchmarkPrice", 0.0)), int(obs_ts) if obs_ts is not None else None
+    if schema == 2:
+        structure = ReportResponse._decode_report_structure(report.full_report)
+        data = _decode_v2_report_data(structure["reportBlob"])
+        price = ReportResponse.convert_fixed_point_to_decimal(data["benchmarkPrice"])
+        return price, int(data.get("observationsTimestamp", report.observations_timestamp))
+    raise ValueError(f"Unsupported Chainlink report schema v{schema} for feed {report.feed_id}")
+
+
 class ChainlinkClient:
-    def __init__(self, feed_id: str, start_stream_thread: bool = True):
+    def __init__(
+        self,
+        feed_id: str,
+        start_stream_thread: bool = True,
+        price_config_key: str = "CURRENT_PRICE",
+    ):
         self.streams_config = None
         self.client = None
         self.feed_id = feed_id
         self.feed_ids = [feed_id] if feed_id else []
+        self.price_config_key = price_config_key
         self._price_history: deque = deque(maxlen=3000)
         self._last_price: Optional[float] = None
         self._last_update_time: Optional[int] = None
@@ -68,9 +109,20 @@ class ChainlinkClient:
             else:
                 logger.warning("Chainlink streams client unavailable; stream features are disabled.")
 
-        if start_stream_thread and self.client is not None:
-            self.thread = threading.Thread(target=self._stream, daemon=True)
+        if not self.feed_id:
+            logger.warning(
+                "Chainlink feed_id missing for %s; stream and historical fetch disabled.",
+                self.price_config_key,
+            )
+
+        if start_stream_thread and self.client is not None and self.feed_id:
+            self.thread = threading.Thread(
+                target=self._stream,
+                daemon=True,
+                name=f"chainlink-{self.price_config_key}",
+            )
             self.thread.start()
+
     def _price_at_ago_ms(self, history: List[Tuple[int, float]], now_ms: int, ago_ms: int) -> Optional[float]:
         """Return price from history closest to (now_ms - ago_ms)."""
         target = now_ms - ago_ms
@@ -84,7 +136,6 @@ class ChainlinkClient:
                 best_diff = diff
                 best_price = price
         return best_price
-
 
     @property
     def last_price(self) -> Optional[float]:
@@ -115,8 +166,8 @@ class ChainlinkClient:
             logger.warning("Invalid timestamp for Chainlink report: %r", timestamp)
             return 0.0
         report = self.client.get_report(self.feed_id, ts_int)
-        prices = report.get_decoded_prices()
-        return float(prices.get("benchmarkPrice", 0.0))
+        price, _obs_ts = _extract_report_price(report)
+        return price
 
     def _stream(self) -> None:
         if self.client is None:
@@ -142,14 +193,20 @@ class ChainlinkClient:
 
     def _on_connection_status(self, is_connected: bool, host: str, _origin: str) -> None:
         if is_connected:
-            logger.info("Chainlink stream connected to %s", host)
+            logger.info("Chainlink stream connected to %s (%s)", host, self.price_config_key)
         else:
-            logger.warning("Chainlink stream disconnected from %s", host)
+            logger.warning("Chainlink stream disconnected from %s (%s)", host, self.price_config_key)
 
     async def _process_report(self, report_data: dict) -> None:
         if ReportResponse is None:
             return
-        report = ReportResponse.from_dict(report_data)
-        prices = report.get_decoded_prices()
-        price = float(prices.get("benchmarkPrice", 0.0))
-        config.CURRENT_PRICE = price
+        try:
+            report = ReportResponse.from_dict(report_data)
+            price, obs_ts = _extract_report_price(report)
+        except Exception:
+            logger.exception("Failed to decode Chainlink report for %s", self.price_config_key)
+            return
+        self._last_price = price
+        if obs_ts is not None:
+            self._last_update_time = int(obs_ts) * 1000
+        setattr(config, self.price_config_key, price)

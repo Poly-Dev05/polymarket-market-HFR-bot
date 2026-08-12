@@ -32,6 +32,7 @@ import queue as _queue
 import sys
 import threading
 import time
+from collections import deque
 from pathlib import Path
 from typing import Any, Optional
 
@@ -73,7 +74,7 @@ class CoinbaseClient:
     of that update so callers can detect staleness.
     """
 
-    def __init__(self, debug: bool = False) -> None:
+    def __init__(self, debug: bool = False, buffer_seconds: float = 0.0) -> None:
         """
         Initialize CoinbaseClient.
 
@@ -81,11 +82,20 @@ class CoinbaseClient:
             debug: If True, log status/error events received from the
                 child process to stdout. Off by default to keep the
                 trading logs uncluttered.
+            buffer_seconds: If > 0, keep a rolling, thread-safe buffer of recent
+                trades (price/size/side/ts) spanning this many seconds. This is
+                what the prediction model reads from, so a single Coinbase WS
+                feeds both the live price and the analytics — no second socket.
         """
         asset = (os.getenv("ASSET") or "BTC").strip().upper() or "BTC"
         self.symbol = f"{asset}-USD"
 
         self._debug = debug
+
+        # Optional rolling trade buffer (enabled when buffer_seconds > 0).
+        self._buffer_seconds = float(buffer_seconds)
+        self._trade_buffer: deque = deque()
+        self._buffer_lock = threading.Lock()
 
         # Child-process plumbing — created lazily in start().
         self._ws_proc: Optional[mp.Process] = None
@@ -191,6 +201,61 @@ class CoinbaseClient:
         return self._last_update_time
 
     # ------------------------------------------------------------------
+    # Rolling trade buffer (read by the prediction model)
+    # ------------------------------------------------------------------
+
+    def _append_trade(self, ts_s: float, price: float, size: Any, side: Any, tid: Any) -> None:
+        """Append one trade and prune to the retention window. Thread-safe."""
+        try:
+            size_f = float(size) if size is not None else 0.0
+        except (TypeError, ValueError):
+            size_f = 0.0
+        rec = {
+            "ts": ts_s,
+            "price": price,
+            "size": size_f,
+            "side": str(side) if side is not None else "",
+            "tid": int(tid) if isinstance(tid, (int, float)) else None,
+        }
+        cutoff = time.time() - self._buffer_seconds
+        with self._buffer_lock:
+            self._trade_buffer.append(rec)
+            while self._trade_buffer and self._trade_buffer[0]["ts"] < cutoff:
+                self._trade_buffer.popleft()
+
+    def get_trades(self, since: Optional[float] = None) -> list[dict]:
+        """Return a copy of buffered trades (oldest -> newest).
+
+        Each item is ``{"ts", "price", "size", "side", "tid"}`` with ``ts`` in
+        epoch seconds. Pass ``since`` (epoch seconds) to filter to recent trades.
+        Returns an empty list if buffering is disabled.
+        """
+        with self._buffer_lock:
+            trades = list(self._trade_buffer)
+        if since is not None:
+            trades = [t for t in trades if t["ts"] >= since]
+        return trades
+
+    def seed_trades(self, trades: list[dict]) -> None:
+        """Merge externally-fetched (e.g. REST backfill) trades into the buffer,
+        de-duplicating by ``tid`` and keeping the buffer time-sorted/pruned."""
+        if not trades:
+            return
+        cutoff = time.time() - self._buffer_seconds
+        with self._buffer_lock:
+            seen = {t["tid"] for t in self._trade_buffer if t.get("tid") is not None}
+            merged = list(self._trade_buffer)
+            for t in trades:
+                tid = t.get("tid")
+                if tid is not None and tid in seen:
+                    continue
+                if tid is not None:
+                    seen.add(tid)
+                merged.append(t)
+            merged.sort(key=lambda r: r["ts"])
+            self._trade_buffer = deque(t for t in merged if t["ts"] >= cutoff)
+
+    # ------------------------------------------------------------------
     # REST helpers (unchanged behaviour)
     # ------------------------------------------------------------------
 
@@ -288,6 +353,9 @@ class CoinbaseClient:
                 self._last_update_time = (
                     int(ts_ms) if isinstance(ts_ms, (int, float)) else int(time.time() * 1000)
                 )
+                if self._buffer_seconds > 0:
+                    ts_s = (float(ts_ms) / 1000.0) if isinstance(ts_ms, (int, float)) else time.time()
+                    self._append_trade(ts_s, price_f, msg.get("size"), side, msg.get("trade_id"))
                 continue
 
             if etype == "_status":
