@@ -149,10 +149,9 @@ class ChainlinkClient:
 
     def get_price_at_timestamp(self, timestamp: int | float | str) -> float:
         """
-        Get the Chainlink Data Streams benchmark price for this feed at a specific Unix timestamp (seconds).
+        Get the Chainlink Data Streams price for this feed at a Unix timestamp (seconds).
 
-        Uses the authenticated Data Streams API to fetch the report at the given time
-        and returns the decoded benchmark price.
+        For 5m markets use the TWAP-30 feed (``CHAINLINK_TWAP_30S_FEED_ID``).
         """
         if not self.feed_id:
             raise ValueError("feed_id is not set; cannot get report")

@@ -852,7 +852,7 @@ def _main_impl():
         
         # config.PRICE_TO_BEAT_BINANCE = bot.binance_client.get_price_at_timestamp(bot.current_market_start_timestamp)
         beat_price = _safe_chainlink_price(bot, bot.current_market_start_timestamp, retries=3, delay=1.0)
-        print(f"BEAT PRICE: {beat_price}")    
+        print(f"BEAT PRICE (TWAP-30): {beat_price}")    
         if beat_price is not None:
             config.PRICE_TO_BEAT_COINBASE = beat_price
         config.COST_USDC = 0.0
@@ -976,73 +976,22 @@ def _main_impl():
             time.sleep(1)
             ts = time.time()
             dt = datetime.fromtimestamp(ts, timezone.utc)
-            # print(f"{dt.strftime("%d/%m/%Y, %-H:%M:%S %Z")} | C: {round(config.COIN_BASE_CURRENT_PRICE, 1)}| {round(config.CURRENT_PRICE, 1)} | DIFF: {round(config.DIFF, 1)} | ROI: {round(config.ROI, 2)} | UP: {round(config.BEST_ASK, 2)} | DOWN: {round(1 - config.BEST_BID, 2)} | COST_USDC: {config.COST_USDC} | COST_UP_SHARE: {config.COST_UP_SHARE} | COST_DOWN_SHARE: {config.COST_DOWN_SHARE}")
+            # print(f"{dt.strftime("%d/%m/%Y, %-H:%M:%S %Z")} | C: {round(config.COIN_BASE_CURRENT_PRICE, 1)}| {round(config.CURRENT_TWAP_PRICE, 1)} | DIFF: {round(config.DIFF, 1)} | ROI: {round(config.ROI, 2)} | UP: {round(config.BEST_ASK, 2)} | DOWN: {round(1 - config.BEST_BID, 2)} | COST_USDC: {config.COST_USDC} | COST_UP_SHARE: {config.COST_UP_SHARE} | COST_DOWN_SHARE: {config.COST_DOWN_SHARE}")
+            
+            print(f"{dt.strftime("%d/%m/%Y, %-H:%M:%S %Z")} | Coinbase: {round(config.COIN_BASE_CURRENT_PRICE, 2)}| beat: {round(beat_price, 2)}| Chainlink: {round(config.CURRENT_TWAP_PRICE, 2)} | up: {round(config.BEST_ASK, 2)} | down: {round(1 - config.BEST_BID, 2)}")
         _log_market_book_extremes()
-        config.PRICE_TO_BEAT = _safe_chainlink_price(bot, bot.current_market_start_timestamp, retries=4, delay=1.5)
         end_price = _safe_chainlink_price(bot, bot.current_market_end_timestamp, retries=8, delay=2.0)
-        print(f"END PRICE: {end_price}")
-        print(f"PRICE TO BEAT: {config.PRICE_TO_BEAT}")
+        print(f"END PRICE (TWAP-30): {end_price}")
+        print(f"PRICE TO BEAT (TWAP-30): {beat_price    }")
 
-        if end_price is None or config.PRICE_TO_BEAT is None:
-            # Chainlink report never showed up for this window; skip settlement
-            # for this market rather than crashing. We'll settle the next one.
-            print(
-                "⚠️ SETTLEMENT SKIPPED | Chainlink report unavailable for this market "
-                f"(beat={config.PRICE_TO_BEAT}, end={end_price}). No PnL applied."
-            )
+        if end_price > beat_price:
+            
+            print(f"UP WON | PNL = {config.COST_UP_SHARE - config.COST_USDC} ")
         else:
-            if end_price > config.PRICE_TO_BEAT:
-                real_result = "UP"
-                pnl = config.COST_UP_SHARE - config.COST_USDC
-                print(f"UP WON | PNL = {pnl} ")
-            else:
-                real_result = "DOWN"
-                pnl = config.COST_DOWN_SHARE - config.COST_USDC
-                print(f"DOWN WON | PNL = {pnl} ")
-            config.INITIAL_USDC = config.round_usdc(config.INITIAL_USDC + pnl)
-            print(f"USD CASH BALANCE: {config.INITIAL_USDC}")
+            print(f"DOWN WON | PNL = {config.COST_DOWN_SHARE - config.COST_USDC} ")
 
-            # Result of the side we actually bought (selective TRADE + momentum).
-            with _trade_state_lock:
-                traded_this_market = _traded_this_market
-                final_dec = _market_trade_decision
-            traded_side = market_pred.direction if (market_pred is not None and traded_this_market) else None
-            if traded_side is not None:
-                won = "WIN ✓" if traded_side == real_result else "LOSS ✗"
-                print(
-                    f"💰 TRADE RESULT | BOUGHT: {traded_side} | REAL: {real_result} | {won} "
-                    f"| PNL: {config.round_usdc(pnl)} | BALANCE: {config.INITIAL_USDC}"
-                )
-            elif final_dec is not None and final_dec.action == "SKIP":
-                print(
-                    f"⏭️ TRADE RESULT | SKIPPED | predicted {final_dec.direction} "
-                    f"| REAL: {real_result} | "
-                    f"{'would WIN ✓' if final_dec.direction == real_result else 'would LOSE ✗'}"
-                )
-            else:
-                print(
-                    "⏭️ TRADE RESULT | SKIPPED | no qualifying entry "
-                    f"(momentum/price/edge) | REAL: {real_result}"
-                )
 
-            if final_dec is not None:
-                _append_selective_log(
-                    slug or "",
-                    final_dec,
-                    traded=traded_this_market,
-                    real_result=real_result,
-                    pnl=pnl if traded_this_market else None,
-                )
 
-            # Compare the market-open prediction against the real (chainlink) result.
-            if last_pred is not None:
-                verdict = "CORRECT ✓" if last_pred.direction == real_result else "WRONG ✗"
-                print(
-                    f"🔮 MODEL vs REAL | PREDICTED: {last_pred.direction} "
-                    f"({last_pred.confidence:.1f}%) | REAL: {real_result} | {verdict}"
-                )
-            else:
-                print("🔮 MODEL vs REAL | no prediction was available this market")
             
         # get end price and calculate loss count
 

@@ -93,12 +93,11 @@ BINANCE_CURRENT_PRICE: float = 0.0
 DIFF: float = 0.0
 PREV_MOMENTUM_PRICE: float = 0.0
 
-CURRENT_PRICE: float = 0.0
-# Chainlink benchmark observation time (ms) from Polymarket RTDS.
-CURRENT_PRICE_TS_MS: float = 0.0
+# Chainlink TWAP-30 (5m market beat/settlement). CURRENT_* are legacy aliases.
 CURRENT_TWAP_PRICE: float = 0.0
-# Chainlink observation time (ms) from the latest Polymarket TWAP event payload.
 CURRENT_TWAP_TS_MS: float = 0.0
+CURRENT_PRICE: float = 0.0
+CURRENT_PRICE_TS_MS: float = 0.0
 # Settlement TWAP captured closest to market end (set by arb bots).
 END_TWAP_PRICE: float = 0.0
 

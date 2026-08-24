@@ -339,6 +339,7 @@ class CoinbaseClient:
                 if not isinstance(price, (int, float)):
                     continue
                 price_f = float(price)
+                print(f"Coinbase price: {price_f}")
                 side = msg.get("side")
                 # Order matters: write the timestamp last so a reader
                 # that observes a fresh COIN_BASE_LAST_UPDATE_MS is

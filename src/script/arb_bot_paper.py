@@ -55,7 +55,7 @@ def _sanitize_slug(slug: str) -> str:
 
 
 def _save_chainlink_market_log(slug: str | None, record: dict) -> str | None:
-    """Write beat + final-30s benchmark samples + end TWAP to logs/chainlink/."""
+    """Write beat + final-30s TWAP samples + end TWAP to logs/chainlink/."""
     safe_slug = _sanitize_slug(slug or record.get("slug") or "unknown-market")
     record = {**record, "slug": safe_slug}
     path = os.path.join(CHAINLINK_LOG_DIR, f"{safe_slug}.json")
@@ -76,15 +76,15 @@ def _save_chainlink_market_log(slug: str | None, record: dict) -> str | None:
     return path
 
 
-# The end TWAP is the arithmetic mean of the per-second benchmark prices over
-# the final TWAP_WINDOW_SECONDS. Once N samples are known, N/30 of the result is
-# already fixed; the rest is estimated by holding the current benchmark flat.
+# End settlement TWAP ≈ mean of per-second TWAP-30 samples over the final window.
+# Once N samples are known, N/30 of the result is fixed; the rest is estimated
+# by holding the current TWAP flat.
 TWAP_WINDOW_SECONDS = 30
 PREDICT_AT_SECONDS_LEFT = 5
 # Calls closer than this to the beat price sit inside the estimator's noise band.
 MIN_PREDICT_MARGIN = 1.0
-# A benchmark this old means the Chainlink stream stalled; the estimate is unusable.
-MAX_BENCHMARK_AGE_MS = 3000.0
+# A TWAP update this old means the Chainlink stream stalled; estimate is unusable.
+MAX_TWAP_AGE_MS = 3000.0
 
 _pred_total = 0
 _pred_correct = 0
@@ -92,7 +92,7 @@ _pred_abs_err_sum = 0.0
 
 
 def _predict_end_twap(prices: list[float], current: float) -> float | None:
-    """Estimate the final TWAP from the benchmark samples seen so far.
+    """Estimate the final TWAP from TWAP-30 samples seen so far.
 
     Unknown seconds are filled with ``current`` (flat-hold assumption).
     """
@@ -638,14 +638,14 @@ def _main_impl():
         end_ts = bot.current_market_end_timestamp
         config.END_TWAP_PRICE = 0.0
 
-        # Beat = Chainlink benchmark at market open.
-        beat = bot.polymarket_twap_client.wait_for_benchmark(timeout_sec=10.0)
+        # Beat = Chainlink TWAP-30 at market open.
+        beat = bot.polymarket_twap_client.wait_for_twap(timeout_sec=10.0)
         if beat is not None and beat > 0:
             config.PRICE_TO_BEAT = float(beat)
             config.PRICE_TO_BEAT_COINBASE = float(beat)
-            print(f"PRICE TO BEAT (benchmark): {config.PRICE_TO_BEAT:.2f}")
+            print(f"PRICE TO BEAT (TWAP-30): {config.PRICE_TO_BEAT:.2f}")
         else:
-            print("⚠️ Could not get opening benchmark from Polymarket stream")
+            print("⚠️ Could not get opening TWAP-30 from Polymarket stream")
 
         # Wait until the final 30 seconds of this market.
         if end_ts:
@@ -654,39 +654,39 @@ def _main_impl():
                 time.sleep(0.5)
 
         beat = config.PRICE_TO_BEAT
-        benchmark_final_30s: list[dict] = []
+        twap_final_30s: list[dict] = []
         prediction: dict | None = None
 
-        # Final 30s: Chainlink benchmark prices (T-30 → T-0), one sample per second.
+        # Final 30s: Chainlink TWAP-30 (T-30 → T-0), one sample per second.
         while end_ts and time.time() < end_ts + 1:
             _ensure_websocket_and_subscribe(bot, ws_url, prev_token_ids)
 
             now = time.time()
             seconds_left = end_ts - now
-            benchmark = config.CURRENT_PRICE
-            if benchmark > 0 and end_ts - 30 <= now <= end_ts:
-                side = "UP" if beat > 0 and benchmark > beat else ("DOWN" if beat > 0 else "?")
+            twap = config.CURRENT_TWAP_PRICE
+            if twap > 0 and end_ts - 30 <= now <= end_ts:
+                side = "UP" if beat > 0 and twap > beat else ("DOWN" if beat > 0 else "?")
                 dt = datetime.fromtimestamp(now, timezone.utc)
-                benchmark_final_30s.append({
+                twap_final_30s.append({
                     "ts": round(now, 3),
                     "iso": dt.isoformat(),
                     "seconds_left": round(seconds_left, 1),
-                    "benchmark_price": round(benchmark, 2),
+                    "twap_price": round(twap, 2),
                     "vs_beat": side,
                 })
                 print(
                     f"{dt.strftime('%d/%m/%Y, %-H:%M:%S %Z')} | "
-                    f"T-{seconds_left:.0f}s | benchmark={benchmark:.2f} | beat={beat:.2f} | {side}"
+                    f"T-{seconds_left:.0f}s | twap={twap:.2f} | beat={beat:.2f} | {side}"
                 )
 
                 if prediction is None and seconds_left <= PREDICT_AT_SECONDS_LEFT:
-                    prices = [s["benchmark_price"] for s in benchmark_final_30s]
-                    est = _predict_end_twap(prices, benchmark)
+                    prices = [s["twap_price"] for s in twap_final_30s]
+                    est = _predict_end_twap(prices, twap)
                     if est is not None:
-                        age_ms = (now * 1000.0) - config.CURRENT_PRICE_TS_MS
+                        age_ms = (now * 1000.0) - config.CURRENT_TWAP_TS_MS
                         stale = (
-                            config.CURRENT_PRICE_TS_MS <= 0
-                            or age_ms > MAX_BENCHMARK_AGE_MS
+                            config.CURRENT_TWAP_TS_MS <= 0
+                            or age_ms > MAX_TWAP_AGE_MS
                             or len(set(prices)) < 2
                         )
                         margin = est - beat if beat > 0 else 0.0
@@ -698,11 +698,11 @@ def _main_impl():
                             "seconds_left": round(seconds_left, 1),
                             "samples_known": len(prices),
                             "locked_fraction": round(len(prices) / TWAP_WINDOW_SECONDS, 3),
-                            "current_benchmark": round(benchmark, 2),
+                            "current_twap": round(twap, 2),
                             "predicted_twap": round(est, 2),
                             "margin_vs_beat": round(margin, 2),
                             "predicted_side": pred_side,
-                            "benchmark_age_ms": round(max(age_ms, 0.0), 1),
+                            "twap_age_ms": round(max(age_ms, 0.0), 1),
                             "stale_feed": stale,
                         }
                         print(
@@ -721,7 +721,7 @@ def _main_impl():
 
         result = None
         print(f"END TWAP: {end_twap}")
-        print(f"PRICE TO BEAT (benchmark): {config.PRICE_TO_BEAT}")
+        print(f"PRICE TO BEAT (TWAP-30): {config.PRICE_TO_BEAT}")
 
         if end_twap is not None and config.PRICE_TO_BEAT > 0:
             if end_twap > config.PRICE_TO_BEAT:
@@ -734,7 +734,7 @@ def _main_impl():
             print("⚠️ Settlement skipped — missing end TWAP or beat price")
 
         if prediction is None:
-            print("🔮 PREDICTION: none made this market (no benchmark samples in final 5s)")
+            print("🔮 PREDICTION: none made this market (no TWAP samples in final 5s)")
         elif end_twap is None:
             print("🔮 PREDICTION: cannot verify — no end TWAP")
         else:
@@ -773,7 +773,7 @@ def _main_impl():
             "market_start_ts": int(start_ts) if start_ts else None,
             "market_end_ts": int(end_ts) if end_ts else None,
             "beat_price": round(config.PRICE_TO_BEAT, 2) if config.PRICE_TO_BEAT else None,
-            "benchmark_prices_final_30s": benchmark_final_30s,
+            "twap_prices_final_30s": twap_final_30s,
             "end_twap_price": round(end_twap, 2) if end_twap is not None else None,
             "result": result,
             "prediction": prediction,

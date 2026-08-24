@@ -156,15 +156,16 @@ class PolymarketBot:
         _mi = int(os.getenv("MARKET_INTERVAL_SECONDS", "300") or "300")
         self.coinbase_client = CoinbaseClient(buffer_seconds=5 * _mi)
         self.coinbase_client.start()
+        # Historical TWAP-30 lookups only; live stream via polymarket_twap_client.
         self.chainlink_client = ChainlinkClient(
             feed_id=(os.getenv("CHAINLINK_BTC_FEED_ID") or "").strip(),
             price_config_key="CURRENT_PRICE",
-            start_stream_thread=False,  # Polymarket RTDS feeds benchmark
+            start_stream_thread=False,
         )
         self.chainlink_twap_client = ChainlinkClient(
             feed_id=(os.getenv("CHAINLINK_TWAP_30S_FEED_ID") or "").strip(),
             price_config_key="CURRENT_TWAP_PRICE",
-            start_stream_thread=False,  # Polymarket RTDS feeds CURRENT_TWAP_PRICE
+            start_stream_thread=False,
         )
         _twap_window = int(os.getenv("CHAINLINK_TWAP_WINDOW_SECONDS", "30") or "30")
         self.polymarket_twap_client = PolymarketTwapClient(window_seconds=_twap_window)
